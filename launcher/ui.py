@@ -31,6 +31,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import ctypes
 import gc
 import os
 import sys
