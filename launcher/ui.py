@@ -514,10 +514,11 @@ class DownloadJob:
     label: str
     progress: float = 0.0
     active: bool = False
+    items: list = None          # List[DownloadItem] for this job (or None)
+    error: str = ""
 
     def tick(self) -> None:
-        if self.active and self.progress < 1.0:
-            self.progress = min(1.0, self.progress + 0.25)
+        pass  # progress is driven by the download thread, not timers
 
 
 # --- screens ------------------------------------------------------------------
@@ -633,41 +634,172 @@ class InstancesScreen(ListScreen):
 
 
 class DownloadsScreen(ListScreen):
+    """Real download plan for the selected instance version.
+
+    Jobs are grouped (Client / Libraries / Natives / Assets) with
+    progress derived from on-disk SHA-1 validity in the shared cache.
+    Confirm starts downloading missing files in a daemon thread
+    (pause via the same button); Left/Right switches instance version.
+    Provider (device wiring in main) returns
+    (version_label, jobs, cache_root); switch(delta) changes version.
+    """
+
     title = "Downloads"
 
-    def __init__(self):
+    def __init__(self, provider=None, switch=None):
         super().__init__()
-        self.jobs = [DownloadJob("Vanilla 1.12.2 client.jar", 0.4),
-                     DownloadJob("Forge 1.12.2 installer", 0.0),
-                     DownloadJob("Java 17 runtime", 1.0, active=False)]
+        self.provider = provider
+        self.switch = switch
+        self.jobs = []
+        self.cache_root = None
+        self.version_label = ""
+        self._loaded = False
+        self._thread = None
+        self._pause = None
+        self._refresh()
+
+    # -- data ------------------------------------------------------------
+    def _refresh(self):
+        if self.provider is None:
+            self.jobs = [DownloadJob(
+                "No download plan (device mode required)", 0.0)]
+            self._loaded = True
+            return
+        try:
+            label, jobs, cache_root = self.provider()
+        except Exception as exc:
+            self.jobs = [DownloadJob(f"Plan unavailable: {exc}", 0.0)]
+            self._loaded = True
+            return
+        self.version_label = label or ""
+        self.cache_root = cache_root
+        self.jobs = jobs
+        self._loaded = True
+        self._recompute()
+
+    def _recompute(self):
+        try:
+            from .downloader import file_is_valid
+        except Exception:
+            return
+        for job in self.jobs:
+            items = job.items or []
+            if not items:
+                continue
+            total = sum(i.size or 0 for i in items) or len(items)
+            done = 0
+            for i in items:
+                if file_is_valid(i.dest, i.sha1, i.size):
+                    done += i.size or 1
+            job.progress = done / total if total else 1.0
 
     def rows(self):
-        return [f"{j.label}  {progress_bar(j.progress, 18)}"
-                + ("  (paused)" if not j.active and j.progress < 1 else "")
-                for j in self.jobs]
+        if not self._loaded:
+            self._refresh()
+        out = []
+        for j in self.jobs:
+            state = ""
+            if j.error:
+                state = f"  ERROR {j.error[:24]}"
+            elif j.active:
+                state = "  downloading..."
+            elif j.progress >= 1.0:
+                state = "  complete"
+            elif self._thread is not None and self._thread.is_alive():
+                state = "  queued"
+            out.append(f"{j.label}  {progress_bar(j.progress, 18)}{state}")
+        return out
+
+    def body_lines(self):
+        lines = []
+        if self.version_label:
+            lines.append(self.version_label)
+        if self.status:
+            lines.append(self.status)
+        return lines
 
     def progress(self):
         return self.jobs[self.selected].progress if self.jobs else None
 
     def hints(self):
-        return {"confirm": "Pause/Resume", "left/right": "Step",
+        return {"confirm": "Download missing", "left/right": "Version",
                 "back": "Back", "tabL": "Prev tab", "tabR": "Next tab"}
 
+    def tick(self):
+        if self._thread is not None and not self._thread.is_alive():
+            self._thread = None
+            self._recompute()
+            if all(j.progress >= 1.0 for j in self.jobs):
+                self.status = "Downloads complete."
+
+    # -- actions -----------------------------------------------------------
     def activate(self, app):
-        job = self.jobs[self.selected]
-        if job.progress >= 1.0:
-            self.status = f"{job.label}: complete."
-        else:
-            job.active = not job.active
-            self.status = f"{job.label}: {'resumed' if job.active else 'paused'}."
+        if self.provider is None or not self.jobs:
+            self.status = "Downloads unavailable in this mode."
+            return
+        if self._thread is not None and self._thread.is_alive():
+            # pause toggle
+            if self._pause is not None and self._pause.is_set():
+                self._pause.clear()
+                self.status = "Downloads paused."
+            else:
+                self._pause.set()
+                self.status = "Downloads resumed."
+            return
+        missing = [j for j in self.jobs if j.progress < 1.0]
+        if not missing:
+            self._recompute()
+            self.status = "Everything already downloaded."
+            return
+        self._start_download(missing)
 
     def adjust(self, app, delta):
-        job = self.jobs[self.selected]
-        job.progress = max(0.0, min(1.0, job.progress + delta * 0.1))
+        if self.switch is None:
+            return
+        try:
+            self.switch(delta)
+        except Exception:
+            pass
+        self._thread = None
+        self._refresh()
+        self.selected = 0
+        self.status = f"Version: {self.version_label}"
 
-    def tick(self):
-        for job in self.jobs:
-            job.tick()
+    def _start_download(self, jobs):
+        import threading
+        from .downloader import Downloader
+        cache_root = self.cache_root
+        pause = threading.Event()
+        pause.set()
+        self._pause = pause
+
+        def worker():
+            dl = Downloader(cache_root)
+            for job in jobs:
+                job.active = True
+                job.error = ""
+                items = job.items or []
+                total = sum(i.size or 0 for i in items) or len(items) or 1
+                done = 0
+                try:
+                    for item in items:
+                        while not pause.is_set():
+                            time.sleep(0.2)
+                        if dl.download_one(item):
+                            done += item.size or 1
+                            job.progress = min(1.0, done / total)
+                        else:
+                            done += item.size or 1
+                            job.progress = min(1.0, done / total)
+                except Exception as exc:
+                    job.error = f"{type(exc).__name__}"
+                job.active = False
+                if not items:
+                    job.progress = 1.0
+
+        self._thread = threading.Thread(target=worker, daemon=True)
+        self._thread.start()
+        self.status = "Downloading..."
 
 
 class ModsScreen(ListScreen):
@@ -1059,7 +1191,8 @@ class TrimCraftApp:
     def __init__(self, renderer, mapper=None, *, instances=None,
                  mods=None, account_labels=None, exec_fn=None,
                  run_diagnostics=None, launch_cmd_factory=None,
-                 account_store_dir=None, on_offline_username=None):
+                 account_store_dir=None, on_offline_username=None,
+                 downloads_provider=None, downloads_switch=None):
         self.renderer = renderer
         self.mapper = mapper or ControllerMapper.from_file()
         self.exec_fn = exec_fn
@@ -1073,7 +1206,8 @@ class TrimCraftApp:
         self.visited: list[str] = []
         instances = instances if instances is not None else STUB_INSTANCES
         self.screens: list[ListScreen] = [
-            HomeScreen(instances), InstancesScreen(instances), DownloadsScreen(),
+            HomeScreen(instances), InstancesScreen(instances),
+            DownloadsScreen(downloads_provider, downloads_switch),
             ModsScreen(mods or STUB_MODS), JavaScreen(),
             AccountsScreen(account_labels), SettingsScreen(),
             DiagnosticsScreen(run_diagnostics),
@@ -1336,7 +1470,11 @@ def headless_selftest() -> int:
     diag_calls = []
     renderer = RecordingRenderer()
     app = TrimCraftApp(renderer, exec_fn=fake_exec,
-                       run_diagnostics=lambda: diag_calls.append(1) or "diagnostics.txt")
+                       run_diagnostics=lambda: diag_calls.append(1) or "diagnostics.txt",
+                       downloads_provider=lambda: (
+                           "test: 0.0.0",
+                           [DownloadJob("testfile", 0.0, items=[])],
+                           "."))
     mapper = app.mapper
 
     def act(action: str) -> None:
@@ -1482,13 +1620,75 @@ def main(argv=None) -> int:
                 instances = _labels
         except Exception:
             instances = None
+        # Downloads page provider (real cache plan per instance).
+        def _dl_provider():
+            from .bootstrap import TrimCraftPaths as _TCP
+            from .downloader import plan_downloads, asset_objects
+            from .instances import list_instances as _li, \
+                load_instance as _load_inst
+            from .models import PlatformInfo, resolve_version_cached
+            _p = _TCP.resolve()
+            _names = _li(_p.home)
+            if not _names:
+                return ("No instances", [], str(_p.cache))
+            _state = _dl_provider.state
+            _inst = _load_inst(_p.home, _names[_state["idx"] % len(_names)])
+            _plat = PlatformInfo.host().override(arch="arm64",
+                                                 os_name="linux")
+            try:
+                _ver = resolve_version_cached(_p.cache, _inst.mc_version)
+            except Exception:
+                from .models import resolve_version as _rv
+                _ver = _rv(_inst.mc_version)
+            _items = plan_downloads(_ver, _p.cache, _plat)
+            _jobs = []
+            _groups = {}
+            for _it in _items:
+                _groups.setdefault(_it.kind, []).append(_it)
+            _labels = {"client": "Client jar", "library": "Libraries",
+                       "native": "Natives", "asset": "Assets",
+                       "asset-index": "Asset index"}
+            for _kind in ("client", "library", "native", "asset-index",
+                          "asset"):
+                if _kind in _groups:
+                    _g = _groups[_kind]
+                    _jobs.append(DownloadJob(
+                        f"{_labels.get(_kind, _kind)} ({len(_g)})",
+                        0.0, items=list(_g)))
+            # assets need the index JSON (cached if present)
+            try:
+                _idx_path = _p.cache / "assets" / "indexes" / \
+                    f"{_ver.asset_index_id}.json"
+                if _idx_path.is_file():
+                    import json as _json
+                    _ai = asset_objects(_p.cache,
+                                        _json.loads(_idx_path.read_text()))
+                    if _ai and not any(j.label.startswith("Assets")
+                                       for j in _jobs):
+                        _jobs.append(DownloadJob(
+                            f"Assets ({len(_ai)})", 0.0, items=list(_ai)))
+            except Exception:
+                pass
+            return (f"{_inst.name}: {_inst.mc_version} "
+                    f"({len(_items)} files)", _jobs, str(_p.cache))
+
+        _dl_provider.state = {"idx": 0}
+
+        def _dl_switch(delta):
+            from .bootstrap import TrimCraftPaths as _TCP2
+            from .instances import list_instances as _li2
+            _n = len(_li2(_TCP2.resolve().home)) or 1
+            _dl_provider.state["idx"] = \
+                (_dl_provider.state["idx"] + delta) % _n
         def launch_factory(key, label):  # noqa: F811
             return [sys.executable, "-m", "launcher.run",
                     "--instance", key]
     app = TrimCraftApp(renderer, instances=instances,
                        launch_cmd_factory=launch_factory,
                        account_store_dir=account_store_dir,
-                       on_offline_username=on_offline_username)
+                       on_offline_username=on_offline_username,
+                       downloads_provider=locals().get("_dl_provider"),
+                       downloads_switch=locals().get("_dl_switch"))
     if isinstance(renderer, HeadlessTextRenderer):
         # No display: print one frame per scripted step is pointless; show the
         # Home frame once and instruct how to run the selftest. (Interactive
