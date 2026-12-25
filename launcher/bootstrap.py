@@ -330,10 +330,13 @@ class Bootstrap:
         self._pre_procs: List[object] = []
         self.process: Optional[object] = None
 
+    def mount_step(self, step: MountStep) -> None:
+        self._run(step.argv, check=True)
+        self._mounted.append(step)
+
     def mount_all(self) -> None:
         for step in self.plan.mounts:
-            self._run(step.argv, check=True)
-            self._mounted.append(step)
+            self.mount_step(step)
 
     def cleanup(self) -> None:
         """Unmount in reverse order; kill the JVM process group if running.
@@ -364,11 +367,15 @@ class Bootstrap:
             except Exception:
                 pass
 
-    def launch(self, argv: Sequence[str], cwd: Optional[str] = None):
-        """Run the JVM with the bootstrap environment; cleanup on exit."""
+    def launch(self, argv: Sequence[str], cwd: Optional[str] = None,
+               skip_mount: bool = False):
+        """Run the JVM with the bootstrap environment; cleanup on exit.
+        skip_mount=True when the caller already ran mount_all() steps
+        (e.g. to show per-step splash text in run.py)."""
         env = dict(os.environ)
         env.update(self.plan.env)
-        self.mount_all()
+        if not skip_mount:
+            self.mount_all()
         for pre in self.plan.pre_launch:
             penv = dict(env)
             penv.update(pre.env)

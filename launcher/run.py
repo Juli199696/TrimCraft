@@ -100,7 +100,21 @@ def main(argv=None) -> int:
     Path(cwd).mkdir(parents=True, exist_ok=True)
     for sub in ("java", "jna", "lwjgl", "netty"):
         (paths.home / "natives" / sub).mkdir(parents=True, exist_ok=True)
-    return boot.launch(cmd_argv, cwd=cwd)
+    # Loading splash during bootstrap; closes before westonwrap/game
+    # takes the display (sequential, no SDL window overlap).
+    from .loading import SplashScreen
+    splash = SplashScreen()
+    try:
+        for step in boot.plan.mounts:
+            splash.show(step.description or "Preparing...")
+            boot.mount_step(step)
+        for pre in boot.plan.pre_launch:
+            splash.show(pre.description or "Preparing...")
+        splash.wait_minimum()
+        splash.show("Launching Minecraft...")
+    finally:
+        splash.close()
+    return boot.launch(cmd_argv, cwd=cwd, skip_mount=True)
 
 
 if __name__ == "__main__":
