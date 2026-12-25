@@ -45,11 +45,15 @@ def build_launch(home, instance_name: str, plat=None):
     from .instances import instance_dir as _inst_dir
     import os as _os
     _cds = _inst_dir(paths.home, instance_name) / "appcds.jsa"
-    if _os.environ.get("TRIMCRAFT_NO_CDS") == "1":
-        _cds_args = []
+    # CDS is OPT-IN (TRIMCRAFT_CDS=1): an ArchiveClassesAtExit run spun
+    # at 100% CPU with 3 threads/42MB RSS on device (04:20 run). Shared
+    # archive reuse is only enabled after a verified generation run.
+    if _os.environ.get("TRIMCRAFT_CDS") == "1" and _cds.is_file():
+        _cds_args = [f"-XX:SharedArchiveFile={_cds}"]
+    elif _os.environ.get("TRIMCRAFT_CDS") == "1":
+        _cds_args = [f"-XX:ArchiveClassesAtExit={_cds}"]
     else:
-        _cds_args = [f"-XX:SharedArchiveFile={_cds}"] if _cds.is_file() \
-            else [f"-XX:ArchiveClassesAtExit={_cds}"]
+        _cds_args = []
     cmd = build_command(ver, LaunchOptions(
         java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
         auth=offline_profile(inst.username), width=inst.width,
@@ -63,14 +67,25 @@ def build_launch(home, instance_name: str, plat=None):
     # westonwrap evals trailing args as the user command, so inner env
     # assignments must precede the command (proven .start-script form).
     # run26.sh keeps an X client connected so Xwayland stays alive.
+    # TRIMCRAFT_WRAPPER=mini selects the Python MiniWeston replacement
+    # (launcher/westonmini.py); inner env vars then go through plan.env.
     java_home = str(Path(dest).parent.parent)
-    wrap = [str(paths.weston_mount / "westonwrap.sh"),
-            "headless", "noop", "kiosk", backend or "",
-            f"PATH={java_home}/bin:/usr/bin:/bin",
-            f"JAVA_HOME={java_home}",
-            "WAYLAND_DISPLAY=",
-            "bash", str(paths.home / "scripts" / "run26.sh")]
-    argv = wrap + cmd.argv
+    run26 = str(paths.home / "scripts" / "run26.sh")
+    if _os.environ.get("TRIMCRAFT_WRAPPER") == "mini":
+        plan.env["PATH"] = f"{java_home}/bin:/usr/bin:/bin"
+        plan.env["JAVA_HOME"] = java_home
+        plan.env["WAYLAND_DISPLAY"] = ""
+        plan.env["TRIMCRAFT_WRAPPER"] = "mini"
+        plan.env["TRIMCRAFT_GFXMODE"] = backend or ""
+        argv = ["bash", run26] + cmd.argv
+    else:
+        wrap = [str(paths.weston_mount / "westonwrap.sh"),
+                "headless", "noop", "kiosk", backend or "",
+                f"PATH={java_home}/bin:/usr/bin:/bin",
+                f"JAVA_HOME={java_home}",
+                "WAYLAND_DISPLAY=",
+                "bash", run26]
+        argv = wrap + cmd.argv
     # Cwd is the instance dir: Core4ES shadercache/ is cwd-relative and
     # must persist between runs (see docs/GRAPHICS_2641.md).
     from .instances import instance_dir
@@ -118,6 +133,11 @@ def main(argv=None) -> int:
         splash.show("Launching Minecraft...")
     finally:
         splash.close()
+    if boot.plan.env.get("TRIMCRAFT_WRAPPER") == "mini":
+        return boot.launch_mini(
+            cmd_argv, cwd=cwd, weston_dir=str(paths.weston_mount),
+            gfxmode=boot.plan.env.get("TRIMCRAFT_GFXMODE", ""),
+            skip_mount=True)
     return boot.launch(cmd_argv, cwd=cwd, skip_mount=True)
 
 

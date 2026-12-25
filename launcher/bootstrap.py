@@ -368,6 +368,17 @@ class Bootstrap:
             except Exception:
                 pass
 
+    def _start_prelaunch(self, base_env):
+        for pre in self.plan.pre_launch:
+            penv = dict(base_env)
+            penv.update(pre.env)
+            try:
+                self._pre_procs.append(subprocess.Popen(
+                    list(pre.argv), env=penv,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            except Exception:
+                pass
+
     def launch(self, argv: Sequence[str], cwd: Optional[str] = None,
                skip_mount: bool = False):
         """Run the JVM with the bootstrap environment; cleanup on exit.
@@ -377,20 +388,39 @@ class Bootstrap:
         env.update(self.plan.env)
         if not skip_mount:
             self.mount_all()
-        for pre in self.plan.pre_launch:
-            penv = dict(env)
-            penv.update(pre.env)
-            try:
-                self._pre_procs.append(subprocess.Popen(
-                    list(pre.argv), env=penv,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-            except Exception:
-                pass
+        self._start_prelaunch(env)
         try:
             self.process = subprocess.Popen(
                 list(argv), cwd=cwd, env=env, start_new_session=True)
             return self.process.wait()
         finally:
+            self.cleanup()
+
+    def launch_mini(self, argv: Sequence[str], cwd: Optional[str] = None,
+                    weston_dir=None, gfxmode: str = "",
+                    width: int = 1280, height: int = 720,
+                    skip_mount: bool = False):
+        """Run via MiniWeston (Python westonwrap replacement) instead
+        of westonwrap.sh. Same mounts/prelaunch/cleanup guarantees."""
+        from .westonmini import MiniWeston
+        if weston_dir is None:
+            weston_dir = self.plan.env.get("TRIMCRAFT_WESTON_MOUNT",
+                                           "/tmp/weston")
+        mini = MiniWeston(weston_dir, gfxmode or "crusty_glx_core4es",
+                          width=width, height=height)
+        env = dict(os.environ)
+        env.update(self.plan.env)
+        if not skip_mount:
+            self.mount_all()
+        mini.start()
+        try:
+            self._start_prelaunch(mini.app_env(env))
+            self.process = subprocess.Popen(
+                list(argv), cwd=cwd, env=mini.app_env(env),
+                start_new_session=True)
+            return self.process.wait()
+        finally:
+            mini.cleanup()
             self.cleanup()
 
     def __enter__(self):
