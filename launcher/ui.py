@@ -1093,6 +1093,7 @@ class SettingsScreen(ListScreen):
             ("Button glyphs: [A] text-safe", False),
             ("Stick repeat: 350ms/120ms", None),
             ("Confirm button: A (probe mapping, see controls/mapping.json)", None),
+            ("FPS counter (top-right, in-game)", False),
         ]
 
     def rows(self):
@@ -1118,6 +1119,14 @@ class SettingsScreen(ListScreen):
             self.items[2] = (f"Button glyphs: {'unicode' if app.unicode_glyphs else '[A] text-safe'}",
                              app.unicode_glyphs)
             self.status = "Glyph mode updated (footer hints use it next frame)."
+        elif self.selected == 5:  # FPS counter -> persisted via callback
+            name, val = self.items[5]
+            new = not val
+            self.items[5] = (name, new)
+            self.status = f"FPS counter: {'ON' if new else 'OFF'} (applies on next Play)"
+            cb = getattr(app, "on_fps_toggle", None)
+            if cb is not None:
+                cb(new)
         else:
             self._toggle()
 
@@ -1192,12 +1201,14 @@ class TrimCraftApp:
                  mods=None, account_labels=None, exec_fn=None,
                  run_diagnostics=None, launch_cmd_factory=None,
                  account_store_dir=None, on_offline_username=None,
-                 downloads_provider=None, downloads_switch=None):
+                 downloads_provider=None, downloads_switch=None,
+                 on_fps_toggle=None):
         self.renderer = renderer
         self.mapper = mapper or ControllerMapper.from_file()
         self.exec_fn = exec_fn
         self.account_store_dir = account_store_dir
         self.on_offline_username = on_offline_username
+        self.on_fps_toggle = on_fps_toggle
         self.launch_cmd_factory = launch_cmd_factory or (
             lambda key, label: ["sh", "-c", f"exec ./{key}.start"])
         self.unicode_glyphs = os.environ.get("TRIMCRAFT_GLYPH_MODE") == "unicode"
@@ -1603,6 +1614,16 @@ def main(argv=None) -> int:
                     d.mkdir(parents=True, exist_ok=True)
                     (d / "offline_username.txt").write_text(
                         name + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+
+            def on_fps_toggle(enabled, _home=_paths.home):
+                try:
+                    _cf = Path(_home) / "trimcraft.conf"
+                    _d = parse_config_file(_cf)
+                    _d["FPS_COUNTER"] = "1" if enabled else "0"
+                    _cf.write_text("".join(f"{k}={v}\n" for k, v in _d.items()),
+                                   encoding="utf-8")
                 except Exception:
                     pass
 

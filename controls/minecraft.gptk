@@ -1,4 +1,5 @@
 [config]
+charset = "ip" "0123456789.:"
 deadzone_triggers = 3000
 mouse_scale = 6114
 mouse_delay = 16
@@ -15,7 +16,7 @@ overlay = clear
 mouse_wheel_amount = 1
 start = esc
 select =  hold_state hotkey 
-guide = hold_state text_input
+guide = push_state text_input
 a = space
 b = q
 x = e
@@ -50,6 +51,18 @@ dpad = tab
 [controls:text_input]
 overlay = clear
 charset = extended
+start = pop_state
+up = prev_letter
+down = next_letter
+right = add_letter
+left = "backspace"
+a = "enter"
+b = "backspace"
+y = push_state text_input_ip
+
+[controls:text_input_ip]
+overlay = clear
+charset = ip
 start = pop_state
 up = prev_letter
 down = next_letter

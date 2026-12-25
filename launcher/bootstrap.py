@@ -322,7 +322,8 @@ def _gptokeyb_prelaunch(paths: TrimCraftPaths) -> Optional[PreLaunch]:
             break
     if mapping is None:
         return None
-    env = {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/tmp/weston_runtime"}
+    env = {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/tmp/weston_runtime",
+           "TEXTINPUTINTERACTIVE": "Y"}
     # gptokeyb2 needs a GameController mapping to see the TrimUI pad
     # ("Recorded 0 existing controllers" without it — SSH launches lack
     # the frontend-provided env). Official muOS mapping (device-verified):
@@ -407,6 +408,14 @@ class Bootstrap:
         for pre in self.plan.pre_launch:
             penv = dict(base_env)
             penv.update(pre.env)
+            argv = list(pre.argv)
+            # gptokeyb2 must not start before Xwayland exists (it would
+            # record 0 controllers / miss the X display in SSH launches).
+            if argv and "gptokeyb2" in argv[0]:
+                import shlex as _shlex
+                argv = ["sh", "-c",
+                        "while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 0.2; done; "
+                        f"exec {_shlex.join(argv)}"]
             try:
                 self._pre_procs.append(subprocess.Popen(
                     list(pre.argv), env=penv,

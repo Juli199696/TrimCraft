@@ -68,6 +68,31 @@ def _select_auth(paths, inst, modern: bool):
     return auth
 
 
+def _clear_framebuffer():
+    """Blank the display after the game exits.
+
+    Weston/Crusty leaves the last presented frame in the KMS plane;
+    with the frontend suspended/dead the panel keeps showing the
+    frozen game frame. Writing black to fb0 page 0 clears it so the
+    frontend (or TrimCraft UI) repaints fresh. Best-effort only.
+    """
+    import os as _os
+    if _os.environ.get("TRIMCRAFT_CLEAR_FB") == "0":
+        return
+    try:
+        with open("/dev/fb0", "r+b", buffering=0) as fb:
+            zero = bytes(65536)
+            remaining = 1280 * 720 * 4
+            while remaining > 0:
+                n = min(remaining, len(zero))
+                fb.write(zero[:n])
+                remaining -= n
+            fb.seek(0)
+            fb.flush()
+    except Exception:
+        pass
+
+
 def build_launch(home, instance_name: str, plat=None):
     """Returns (Bootstrap, argv, cwd) ready for Bootstrap.launch()."""
     plat = plat or PlatformInfo.host().override(arch="arm64", os_name="linux")
@@ -85,6 +110,12 @@ def build_launch(home, instance_name: str, plat=None):
         str(paths.runtimes / runtime_dir_name(major) / "bin" / "java")
     backend = suggested_graphics_backend(inst.mc_version)
     plan = build_bootstrap_plan(paths, backend=backend)
+    # FPS counter overlay (Crusty backend): env or trimcraft.conf FPS_COUNTER=1
+    import os as _os2
+    _fps = _os2.environ.get("TRIMCRAFT_FPS") or \
+        parse_config_file(paths.home / "trimcraft.conf").get("FPS_COUNTER", "")
+    if _fps == "1":
+        plan.env["CRUSTY_FPS"] = "1"
     natives_dir = str(paths.home / "natives")
     if not ver.is_modern:
         # Legacy patched LWJGL2 natives live in the 1.7.10 version dir
@@ -137,9 +168,10 @@ def build_launch(home, instance_name: str, plat=None):
         _agent_args = [f"-javaagent:{_agent_jar}"]
     _features = {"has_custom_resolution": True}
     _extra_game = []
+    _quickplay = ""
     if getattr(inst, "server", "") and ver.is_modern:
         _features["has_quick_plays_support"] = True
-        _extra_game = ["--quickPlayMultiplayer", inst.server]
+        _quickplay = inst.server
     cmd = build_command(ver, LaunchOptions(
         java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
         auth=_select_auth(paths, inst, ver.is_modern), width=inst.width,
@@ -227,6 +259,7 @@ def main(argv=None) -> int:
             skip_mount=True)
     else:
         rc = boot.launch(cmd_argv, cwd=cwd, skip_mount=True)
+    _clear_framebuffer()
     # Return-to-UI loop: Play set TRIMCRAFT_RETURN_TO_UI; after the
     # game exits (normally, crash, or Start+Select), re-exec the UI
     # instead of dropping to the frontend. The user then closes

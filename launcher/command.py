@@ -67,6 +67,7 @@ class LaunchOptions:
     graphics_lib_dir: Optional[str] = None     # dir with patched libGL.so
     natives_dir: Optional[str] = None
     features: Dict[str, bool] = field(default_factory=dict)
+    quick_play_multiplayer: str = ""           # server address for ${quickPlayMultiplayer}
 
 
 @dataclass
@@ -166,7 +167,9 @@ def build_command(version: Version, options: Optional[LaunchOptions] = None,
         "class_path": sep.join(classpath),
         "user_properties": "{}",
         "quick_play_singleplayer": "",
-        "quick_play_multiplayer": "",
+        "quick_play_multiplayer": opts.quick_play_multiplayer or "",
+        "quickPlayMultiplayer": opts.quick_play_multiplayer or "",
+        "quickPlayPath": "",
         "quick_play_realms": "",
     }
 
