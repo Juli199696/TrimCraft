@@ -147,9 +147,6 @@ def build_launch(home, instance_name: str, plat=None):
         graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir),
         natives_dir=natives_dir, features=_features,
         extra_game_args=_extra_game,
-        height=inst.height, jvm_profile=inst.jvm_profile,
-        graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir),
-        natives_dir=natives_dir,
         extra_jvm_args=_cds_args + _agent_args + [
             f"-Dorg.lwjgl.system.SharedLibraryExtractPath={natives_dir}/lwjgl",
         ]), plat)
