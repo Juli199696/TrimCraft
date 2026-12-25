@@ -78,7 +78,10 @@ class TestModernCommand(unittest.TestCase):
         cp = argv[argv.index("-cp") + 1]
         self.assertIn("modernlib-3.0.jar", cp)
         self.assertIn("lwjgl-3.4.0.jar", cp)
-        self.assertNotIn("natives-linux", cp)                # native-only lib
+        # Modern standalone natives JARs belong ON the classpath (LWJGL
+        # self-extracts); regression: excluding them crashed 26.4.1 at
+        # Library init ("Failed to locate library: liblwjgl.so").
+        self.assertIn("natives-linux", cp)
         self.assertEqual(argv[argv.index("--username") + 1], "TriMesh")
 
     def test_feature_rule_included_when_enabled(self):

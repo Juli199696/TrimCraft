@@ -84,10 +84,18 @@ def _classpath(version: Version, cache: Path, plat: PlatformInfo) -> List[str]:
     paths: List[str] = []
     client_jar = cache / "versions" / version.id / f"{version.id}.jar"
     for lib in version.allowed_libraries(plat):
-        if lib.is_native_only():
-            continue                       # natives are extracted, not classpath
-        if not lib.artifact_obj():
+        art = lib.artifact_obj()
+        if art is None:
             continue                       # classifiers-only library (LWJGL2 platform)
+        if lib.is_native_only():
+            # Modern standalone natives artifact (downloads.artifact with
+            # a natives-* classifier in the name): the official launcher
+            # puts these JARs on the classpath and LWJGL self-extracts
+            # the .so files. Legacy classifiers-dict natives (no plain
+            # artifact) are extracted by the launcher instead — handled
+            # above by the artifact check. See crash 04:09:19 regression.
+            paths.append(str(library_dest(cache, lib, lib.classifier)))
+            continue
         paths.append(str(library_dest(cache, lib)))
     paths.append(str(client_jar))
     return paths

@@ -253,10 +253,10 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
     if Path(MUSWAP_PATH).is_file():
         plan.mounts.insert(0, MountStep(
             argv=["sh", "-c",
-                  f"grep -q ' {MUSWAP_PATH} ' /proc/swaps 2>/dev/null "
-                  f"|| swapon {MUSWAP_PATH}"],
+                  f"grep -q {MUSWAP_PATH} /proc/swaps 2>/dev/null "
+                  f"|| swapon {MUSWAP_PATH} 2>/dev/null; true"],
             cleanup_argv=[],
-            description="enable swap file if inactive"))
+            description="enable swap file if inactive (non-fatal)"))
     # Controller translation: gptokeyb2 polls Xwayland and self-waits,
     # so it can start before westonwrap (as in working .start scripts).
     gptk = _gptokeyb_prelaunch(paths)
