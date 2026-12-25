@@ -1,17 +1,47 @@
 {
-  "_comment": "TrimCraft controller mapping — PROBE-BASED DEFAULTS, UNVERIFIED ON DEVICE. SDL2 'mali' driver on TrimUI Smart Pro + muOS/PortMaster may report buttons/axes differently from standard SDL_GameController (Xbox-style) mapping below. MUST verify on device with a probe run (see docs/UI.md 'On-device probe checklist') and adjust this file there if needed. Button indices are SDL2 convention: 0=A(south) 1=B(east) 2=X(west) 3=Y(north) 4=L1 5=R1 6=L2 7=R2 11=DpadUp 12=DpadDown 13=DpadLeft 14=DpadRight. Namespace note: some builds swap A/B positions for the physical labels; if confirm/back feel swapped, swap 0<->1 here, do not change code.",
+  "_comment": "TrimCraft controller mapping \u2014 PROBE-BASED DEFAULTS, UNVERIFIED ON DEVICE. SDL2 'mali' driver on TrimUI Smart Pro + muOS/PortMaster may report buttons/axes differently from standard SDL_GameController (Xbox-style) mapping below. MUST verify on device with a probe run (see docs/UI.md 'On-device probe checklist') and adjust this file there if needed. Button indices are SDL2 convention: 0=A(south) 1=B(east) 2=X(west) 3=Y(north) 4=L1 5=R1 6=L2 7=R2 11=DpadUp 12=DpadDown 13=DpadLeft 14=DpadRight. Namespace note: some builds swap A/B positions for the physical labels; if confirm/back feel swapped, swap 0<->1 here, do not change code.",
   "keyboard": {
-    "confirm": ["return", "kp_enter", "space"],
-    "back": ["escape", "backspace"],
-    "context": ["x"],
-    "options": ["y"],
-    "tabL": ["tab", "q"],
-    "tabR": ["e"],
-    "up": ["up", "w"],
-    "down": ["down", "s"],
-    "left": ["left", "a"],
-    "right": ["right", "d"],
-    "quit": ["f4"]
+    "confirm": [
+      "return",
+      "kp_enter",
+      "space"
+    ],
+    "back": [
+      "escape",
+      "backspace"
+    ],
+    "context": [
+      "x"
+    ],
+    "options": [
+      "y"
+    ],
+    "tabL": [
+      "tab",
+      "q"
+    ],
+    "tabR": [
+      "e"
+    ],
+    "up": [
+      "up",
+      "w"
+    ],
+    "down": [
+      "down",
+      "s"
+    ],
+    "left": [
+      "left",
+      "a"
+    ],
+    "right": [
+      "right",
+      "d"
+    ],
+    "quit": [
+      "f4"
+    ]
   },
   "gamepad_buttons": {
     "confirm": 0,
@@ -36,6 +66,28 @@
     "deadzone": 0.5,
     "initial_delay_ms": 350,
     "repeat_ms": 120,
-    "axes": {"x": 0, "y": 1}
+    "axes": {
+      "x": 0,
+      "y": 1
+    }
+  },
+  "_comment_evdev": "PROBE-VERIFIED on device 2026-12-26 via /dev/input/event3 capture. SDL_GameController has NO mapping for 'TRIMUI Smart Pro Controller' (open fails), so UI falls back to evdev (see launcher/ui.py run_sdl_loop). Codes: 304=A(confirm) 305=B(back) 307=Y(options) 308=X(context) 310=L1 311=R1 312=L2 313=R2 314=Select 315=Start (312-315 inferred standard kernel codes). Hat axes 16/17 = D-pad. Axes 0/1 = left stick.",
+  "evdev": {
+    "304": "confirm",
+    "305": "back",
+    "307": "options",
+    "308": "context",
+    "310": "tabL",
+    "311": "tabR",
+    "312": "tabL",
+    "313": "tabR",
+    "314": "back",
+    "315": "options",
+    "hat_axis_x": 16,
+    "hat_axis_y": 17,
+    "stick_axes": [
+      0,
+      1
+    ]
   }
 }

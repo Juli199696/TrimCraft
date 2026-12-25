@@ -884,7 +884,6 @@ def handoff_to_launch(cmd: list[str], renderer, exec_fn=None, env=None) -> None:
     renderer.close()
     gc.collect()
     if exec_fn is None:
-        import pygame  # noqa: F401  (already quit above via renderer; harmless)
         os.execvpe(cmd[0], cmd, env or os.environ)
     else:
         exec_fn(cmd[0], cmd, env or os.environ)
@@ -1055,6 +1054,22 @@ class TrimCraftApp:
                 "gamepad_buttons", {}).items():
             pad_by_idx[int(idx)] = action
         prev_pad = {}
+        # evdev fallback (device-verified codes; SDL has no mapping for
+        # the TrimUI controller). Opens the TRIMUI event node by name.
+        evdev_fd = None
+        ev_axis = [0.0, 0.0]
+        try:
+            import re as _re
+            _devs = open("/proc/bus/input/devices").read()
+            _m = _re.search(r'Name="TRIMUI[^"]*"[^H]*Handlers=[^\n]*event(\d+)',
+                            _devs, _re.S)
+            _path = f"/dev/input/event{_m.group(1)}" if _m else "/dev/input/event3"
+            evdev_fd = os.open(_path, os.O_RDONLY | os.O_NONBLOCK)
+        except Exception:
+            evdev_fd = None
+        ev_keys = {304: "confirm", 305: "back", 308: "context",
+                   307: "options", 310: "tabL", 311: "tabR",
+                   312: "tabL", 313: "tabR", 314: "back", 315: "options"}
         evbuf = ctypes.create_string_buffer(56)
         frame_ms = max(1, 1000 // max(1, fps))
         while not self.quit_requested:
@@ -1088,6 +1103,33 @@ class TrimCraftApp:
                     ctrl, int(axes.get("y", 1))) / 32767.0
                 for ev in self.mapper.poll_stick(ax, ay, sdl.SDL_GetTicks()):
                     self.handle_event(ev)
+            if evdev_fd is not None:
+                try:
+                    import select as _sel
+                    if _sel.select([evdev_fd], [], [], 0)[0]:
+                        data = os.read(evdev_fd, 24 * 32)
+                        for off in range(0, len(data) - 23, 24):
+                            _t, _c, _v = _struct.unpack_from(
+                                "<HHi", data, off + 16)
+                            if _t == 1 and _v == 1 and _c in ev_keys:
+                                self.handle_event(
+                                    _IE(ev_keys[_c], "evdev"))
+                            elif _t == 3 and _c == 16 and _v != 0:
+                                self.handle_event(_IE(
+                                    "right" if _v > 0 else "left", "evdev"))
+                            elif _t == 3 and _c == 17 and _v != 0:
+                                self.handle_event(_IE(
+                                    "down" if _v > 0 else "up", "evdev"))
+                            elif _t == 3 and _c == 0:
+                                ev_axis[0] = _v / 32767.0
+                            elif _t == 3 and _c == 1:
+                                ev_axis[1] = _v / 32767.0
+                except Exception:
+                    pass
+                if not ctrl:
+                    for ev in self.mapper.poll_stick(
+                            ev_axis[0], ev_axis[1], sdl.SDL_GetTicks()):
+                        self.handle_event(ev)
             self.tick()
             if not self.quit_requested:
                 self.draw_once()
