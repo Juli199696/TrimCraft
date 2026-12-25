@@ -43,9 +43,13 @@ def build_launch(home, instance_name: str, plat=None):
     # Dynamic CDS (Java 25): first run archives at exit, later runs load.
     # Archive is per-instance (classpath/java path must stay stable).
     from .instances import instance_dir as _inst_dir
+    import os as _os
     _cds = _inst_dir(paths.home, instance_name) / "appcds.jsa"
-    _cds_args = [f"-XX:SharedArchiveFile={_cds}"] if _cds.is_file() \
-        else [f"-XX:ArchiveClassesAtExit={_cds}"]
+    if _os.environ.get("TRIMCRAFT_NO_CDS") == "1":
+        _cds_args = []
+    else:
+        _cds_args = [f"-XX:SharedArchiveFile={_cds}"] if _cds.is_file() \
+            else [f"-XX:ArchiveClassesAtExit={_cds}"]
     cmd = build_command(ver, LaunchOptions(
         java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
         auth=offline_profile(inst.username), width=inst.width,

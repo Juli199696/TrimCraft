@@ -261,7 +261,8 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
         plan.mounts.insert(0, MountStep(
             argv=["sh", "-c",
                   f"grep -q {MUSWAP_PATH} /proc/swaps 2>/dev/null "
-                  f"|| swapon {MUSWAP_PATH} 2>/dev/null; true"],
+                  f"|| swapon {MUSWAP_PATH} 2>/dev/null; "
+                  f"echo 60 > /proc/sys/vm/swappiness 2>/dev/null; true"],
             cleanup_argv=[],
             description="enable swap file if inactive (non-fatal)"))
     # Controller translation: gptokeyb2 polls Xwayland and self-waits,
