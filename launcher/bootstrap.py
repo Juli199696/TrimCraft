@@ -41,6 +41,23 @@ BACKEND_LIBGL = {
     "crusty_glx_gl4es": "libGL_gl4es.so",       # patched gl4es libGL (1.12.2)
 }
 
+# Bind-mount target inside the mounted weston squashfs (device-verified
+# paths in weston_pkg_0.2: lib_aarch64/graphics/<backend>_glxpass/libGL.so).
+BACKEND_LIBGL_TARGET = {
+    "crusty_glx_core4es": "lib_aarch64/graphics/core4es_glxpass/libGL.so",
+    "crusty_glx_gl4es": "lib_aarch64/graphics/gl4es_glxpass/libGL.so",
+}
+
+# Controller translation (device-verified with working 1.12.2 port):
+# gptokeyb2 needs LD_PRELOAD=libinterpose.<arch>.so; binary/mapping are
+# searched in $TRIMCRAFT_HOME/libs + controls/ first, then the legacy
+# on-card PortMaster locations as read-only fallbacks.
+GPTK_BINARY_CANDIDATES = ("libs/gptokeyb2",)
+GPTK_LEGACY_BINARY = "/mnt/mmc/MUOS/PortMaster/gptokeyb2"
+GPTK_LEGACY_INTERPOSE = "/mnt/mmc/MUOS/PortMaster/libinterpose.aarch64.so"
+GPTK_LEGACY_MAPPING = "/mnt/mmc/ports/minecraftjava/minecraft.gptk"
+MUSWAP_PATH = "/opt/muswap"
+
 # env vars honoured (env > config > default)
 ENV_KEYS = (
     "TRIMCRAFT_HOME", "TRIMCRAFT_CACHE", "TRIMCRAFT_RUNTIMES",
@@ -86,7 +103,7 @@ class TrimCraftPaths:
     runtimes: Path                  # jre8/ jre17/ jre21/ jre25/
     libs: Path                      # bundled weston squashfs + patched libGL
     weston_squashfs: Optional[Path] = None
-    weston_mount: Path = Path("/tmp/trimcraft-weston")
+    weston_mount: Path = Path("/tmp/weston")
     libgl_dir: Path = Path("")      # filled from <libs> or env
 
     @classmethod
@@ -110,7 +127,7 @@ class TrimCraftPaths:
             libs=libs,
             weston_squashfs=None,
             weston_mount=Path(pick("TRIMCRAFT_WESTON_MOUNT",
-                                   "/tmp/trimcraft-weston")),
+                                   "/tmp/weston")),
             libgl_dir=Path(pick("TRIMCRAFT_LIBGL_DIR", str(libs))),
         )
         explicit = pick("TRIMCRAFT_WESTON_SQUASHFS")
@@ -153,11 +170,21 @@ class MountStep:
 
 
 @dataclass
+class PreLaunch:
+    """Detached helper started before the JVM (e.g. gptokeyb2), killed
+    again on cleanup. `env` is merged over os.environ for the child."""
+    argv: List[str]
+    env: Dict[str, str] = field(default_factory=dict)
+    description: str = ""
+
+
+@dataclass
 class BootstrapPlan:
     paths: TrimCraftPaths
     mounts: List[MountStep] = field(default_factory=list)
     env: Dict[str, str] = field(default_factory=dict)
     warnings: List[str] = field(default_factory=list)
+    pre_launch: List[PreLaunch] = field(default_factory=list)
 
 
 def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
@@ -178,7 +205,9 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
             description=f"weston squashfs {squashfs} -> {paths.weston_mount}"))
         if backend:
             libgl = paths.patched_libgl(backend)
-            target = paths.weston_mount / "lib" / "libGL.so"
+            rel_target = BACKEND_LIBGL_TARGET.get(
+                backend, "lib_aarch64/graphics/core4es_glxpass/libGL.so")
+            target = paths.weston_mount / rel_target
             if libgl is None:
                 plan.warnings.append(
                     f"patched libGL for backend {backend!r} not found in "
@@ -201,7 +230,60 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
         plan.env["TRIMCRAFT_WESTON_MOUNT"] = str(paths.weston_mount)
     if backend:
         plan.env["TRIMCRAFT_GRAPHICS_BACKEND"] = backend
+        # WestonPack/westonwrap env (device-verified in .start scripts).
+        plan.env["WRAPPED_LIBRARY_PATH"] = \
+            f"{paths.home}/libs/x11:{paths.home}/libs"
+        plan.env["CRUSTY_SHOW_CURSOR"] = "1"
+    # Device pressure valve: enable muOS swap file if present+inactive.
+    # (26.4.1 menu survives only with swap; see docs/MEMORY_OPTIMIZATION.md.)
+    # A MountStep with empty cleanup: swap stays on after exit (harmless,
+    # muOS default state includes it). Only planned when the file exists.
+    if Path(MUSWAP_PATH).is_file():
+        plan.mounts.insert(0, MountStep(
+            argv=["sh", "-c",
+                  f"grep -q ' {MUSWAP_PATH} ' /proc/swaps 2>/dev/null "
+                  f"|| swapon {MUSWAP_PATH}"],
+            cleanup_argv=[],
+            description="enable swap file if inactive"))
+    # Controller translation: gptokeyb2 polls Xwayland and self-waits,
+    # so it can start before westonwrap (as in working .start scripts).
+    gptk = _gptokeyb_prelaunch(paths)
+    if gptk is not None:
+        plan.pre_launch.append(gptk)
     return plan
+
+
+def _gptokeyb_prelaunch(paths: TrimCraftPaths) -> Optional[PreLaunch]:
+    """gptokeyb2 PreLaunch if binary+mapping are found, else None."""
+    binary = None
+    for cand in (paths.home / "libs" / "gptokeyb2",
+                 Path(GPTK_LEGACY_BINARY)):
+        if cand.is_file():
+            binary = cand
+            break
+    if binary is None:
+        return None
+    interpose = None
+    for cand in (binary.parent / "libinterpose.aarch64.so",
+                 Path(GPTK_LEGACY_INTERPOSE)):
+        if cand.is_file():
+            interpose = cand
+            break
+    mapping = None
+    for cand in (paths.home / "controls" / "minecraft.gptk",
+                 Path(GPTK_LEGACY_MAPPING)):
+        if cand.is_file():
+            mapping = cand
+            break
+    if mapping is None:
+        return None
+    env = {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/tmp/weston_runtime"}
+    if interpose is not None:
+        env["LD_PRELOAD"] = str(interpose)
+    return PreLaunch(
+        argv=[str(binary), "java", "-c", str(mapping)],
+        env=env,
+        description="gptokeyb2 controller translation (java window)")
 
 
 def _config_value(paths: TrimCraftPaths, key: str = "TRIMCRAFT_SDL_VIDEODRIVER") -> str:
@@ -226,6 +308,7 @@ class Bootstrap:
         self.plan = plan
         self._run = runner or _default_runner
         self._mounted: List[MountStep] = []
+        self._pre_procs: List[object] = []
         self.process: Optional[object] = None
 
     def mount_all(self) -> None:
@@ -246,8 +329,17 @@ class Bootstrap:
                 except Exception:
                     pass
         self.process = None
+        for proc in self._pre_procs:
+            try:
+                if getattr(proc, "poll", lambda: 0)() is None:
+                    proc.terminate()
+            except Exception:
+                pass
+        self._pre_procs = []
         while self._mounted:
             step = self._mounted.pop()
+            if not step.cleanup_argv:
+                continue
             try:
                 self._run(step.cleanup_argv, check=False)
             except Exception:
@@ -258,6 +350,15 @@ class Bootstrap:
         env = dict(os.environ)
         env.update(self.plan.env)
         self.mount_all()
+        for pre in self.plan.pre_launch:
+            penv = dict(env)
+            penv.update(pre.env)
+            try:
+                self._pre_procs.append(subprocess.Popen(
+                    list(pre.argv), env=penv,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            except Exception:
+                pass
         try:
             self.process = subprocess.Popen(
                 list(argv), cwd=cwd, env=env, start_new_session=True)

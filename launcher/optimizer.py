@@ -123,7 +123,19 @@ def jvm_profile(profile: str) -> JvmProfile:
         return JvmProfile(heap_mb=384, min_heap_mb=256)
     if profile == "quality":
         return JvmProfile(heap_mb=512, min_heap_mb=384)
-    raise ValueError(f"unknown profile {profile!r}; expected one of {PROFILES}")
+    if profile == "trimui":
+        # Device-verified on TrimUI (26.4.1 reaches menu): 448M heap with
+        # frontend suspended + swap on. See docs/MEMORY_OPTIMIZATION.md.
+        # NOTE: UseCompactObjectHeaders requires Java 25 — only use this
+        # profile with modern (26.x) instances.
+        return JvmProfile(heap_mb=448, min_heap_mb=256, extra=[
+            "-XX:MaxMetaspaceSize=128M",
+            "-XX:ReservedCodeCacheSize=64M",
+            "-XX:+DisableExplicitGC",
+            "-XX:+UseCompactObjectHeaders",
+            "-Xss512k",
+        ])
+    raise ValueError(f"unknown profile {profile!r}; expected one of {PROFILES + ('trimui',)}")
 
 
 def options_to_kv(opts: OptimizeOptions) -> Dict[str, str]:

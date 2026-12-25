@@ -19,7 +19,7 @@ from .bootstrap import (Bootstrap, TrimCraftPaths, build_bootstrap_plan,
 from .command import build_command, offline_profile, LaunchOptions, suggested_graphics_backend
 from .instances import load_instance
 from .java_manager import find_java, major_for, runtime_dir_name
-from .models import PlatformInfo, resolve_version
+from .models import PlatformInfo, resolve_version, resolve_version_cached
 
 
 def build_launch(home, instance_name: str, plat=None):
@@ -28,7 +28,10 @@ def build_launch(home, instance_name: str, plat=None):
     paths = home if isinstance(home, TrimCraftPaths) else TrimCraftPaths.resolve(
         env={"TRIMCRAFT_HOME": str(home)})
     inst = load_instance(paths.home, instance_name)
-    ver = resolve_version(inst.mc_version)
+    try:
+        ver = resolve_version_cached(paths.cache, inst.mc_version)
+    except (FileNotFoundError, KeyError, ValueError):
+        ver = resolve_version(inst.mc_version)
     major = major_for(ver.java_component, ver.java_major)
     java_exe = find_java(major, [paths.runtimes, Path("/opt")]) \
         if major else None
@@ -36,12 +39,33 @@ def build_launch(home, instance_name: str, plat=None):
         str(paths.runtimes / runtime_dir_name(major) / "bin" / "java")
     backend = suggested_graphics_backend(inst.mc_version)
     plan = build_bootstrap_plan(paths, backend=backend)
+    natives_dir = str(paths.home / "natives")
     cmd = build_command(ver, LaunchOptions(
         java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
         auth=offline_profile(inst.username), width=inst.width,
         height=inst.height, jvm_profile=inst.jvm_profile,
-        graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir)), plat)
-    return Bootstrap(plan), cmd.argv, cmd.cwd
+        graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir),
+        natives_dir=natives_dir,
+        extra_jvm_args=[
+            f"-Dorg.lwjgl.system.SharedLibraryExtractPath={natives_dir}/lwjgl",
+        ]), plat)
+    # Device launch: westonwrap renders via Crusty/Core4ES (or GL4ES).
+    # westonwrap evals trailing args as the user command, so inner env
+    # assignments must precede the command (proven .start-script form).
+    # run26.sh keeps an X client connected so Xwayland stays alive.
+    java_home = str(Path(dest).parent.parent)
+    wrap = [str(paths.weston_mount / "westonwrap.sh"),
+            "headless", "noop", "kiosk", backend or "",
+            f"PATH={java_home}/bin:/usr/bin:/bin",
+            f"JAVA_HOME={java_home}",
+            "WAYLAND_DISPLAY=",
+            "bash", str(paths.home / "scripts" / "run26.sh")]
+    argv = wrap + cmd.argv
+    # Cwd is the instance dir: Core4ES shadercache/ is cwd-relative and
+    # must persist between runs (see docs/GRAPHICS_2641.md).
+    from .instances import instance_dir
+    cwd = str(instance_dir(paths.home, instance_name))
+    return Bootstrap(plan), argv, cwd
 
 
 def main(argv=None) -> int:
@@ -59,12 +83,15 @@ def main(argv=None) -> int:
     if args.dry_run:
         for step in boot.plan.mounts:
             print("mount:", " ".join(step.argv))
+        for pre in boot.plan.pre_launch:
+            print("prelaunch:", " ".join(pre.argv))
         for w in boot.plan.warnings:
             print("# warning:", w)
         print("cwd:", cwd)
         print(" ".join(cmd_argv))
         return 0
     install_signal_handlers(boot)
+    Path(cwd).mkdir(parents=True, exist_ok=True)
     return boot.launch(cmd_argv, cwd=cwd)
 
 

@@ -313,6 +313,35 @@ def resolve_version(version_id: str, manifest: Optional[Manifest] = None,
     return ver
 
 
+def resolve_version_cached(cache_root, version_id: str) -> Version:
+    """Offline resolution from a downloaded cache tree.
+
+    Layout: <cache>/versions/<id>/<id>.json (inheritsFrom parents must
+    also be present). Used on device where network may be unavailable
+    at launch time. Raises FileNotFoundError if the JSON is missing.
+    """
+    import json as _json
+    from pathlib import Path as _Path
+    root = _Path(cache_root) / "versions"
+    dicts: Dict[str, dict] = {}
+
+    def _load(vid: str) -> dict:
+        if vid not in dicts:
+            p = root / vid / f"{vid}.json"
+            if not p.is_file():
+                raise FileNotFoundError(f"cached version JSON missing: {p}")
+            dicts[vid] = _json.loads(p.read_text(encoding="utf-8"))
+        return dicts[vid]
+
+    # preload the inheritsFrom chain
+    chain, cur = [], version_id
+    while cur and cur not in dicts:
+        data = _load(cur)
+        chain.append(cur)
+        cur = data.get("inheritsFrom")
+    return resolve_version_from_dicts(version_id, dicts)
+
+
 def resolve_version_from_dicts(version_id: str,
                                versions_by_id: Dict[str, dict]) -> Version:
     """Offline resolution from already-fetched JSON dicts (tests / local cache)."""

@@ -908,7 +908,24 @@ def main(argv=None) -> int:
                                      fullscreen=args.fullscreen)
     if note:
         print(f"ui: {note}", file=sys.stderr)
-    app = TrimCraftApp(renderer)
+    instances = None
+    launch_factory = None
+    if not isinstance(renderer, HeadlessTextRenderer):
+        # Device path: real instances + Play execs launcher.run, which
+        # performs bootstrap mounts, swap, gptokeyb2 and the JVM launch.
+        try:
+            from .bootstrap import TrimCraftPaths
+            from .instances import list_instances
+            names = list_instances(TrimCraftPaths.resolve().home)
+            if names:
+                instances = [(n, n) for n in names]
+        except Exception:
+            instances = None
+        def launch_factory(key, label):  # noqa: F811
+            return [sys.executable, "-m", "launcher.run",
+                    "--instance", key]
+    app = TrimCraftApp(renderer, instances=instances,
+                       launch_cmd_factory=launch_factory)
     if isinstance(renderer, HeadlessTextRenderer):
         # No display: print one frame per scripted step is pointless; show the
         # Home frame once and instruct how to run the selftest. (Interactive
