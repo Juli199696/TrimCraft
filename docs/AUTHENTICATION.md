@@ -127,3 +127,27 @@ Any on-device key is extractable by whoever holds the card ⇒ encryption-at-res
   registering Azure app, (2) Mojang approval. Until both, expect step-6 403 and surface
   that exact error in UI (“app not approved — see AUTHENTICATION.md”) rather than a generic failure.
 - Child/region XSTS errors (step 5) are account-side; show XErr text, don't retry-loop.
+
+## 7. How to get a client ID (user steps, ~10 min)
+
+1. Go to https://entra.microsoft.com → Identity → Applications → App registrations → New registration.
+2. Name: e.g. `TrimCraft`. Supported account types: **Personal Microsoft accounts only**.
+3. Redirect URI: platform **Public client / native**, URI `https://login.microsoftonline.com/common/oauth2/nativeclient` (device-code flow does not actually redirect, but the platform must be registered).
+4. After creation, copy the **Application (client) ID** from the Overview page.
+5. Submit Mojang's third-party app approval form (linked from
+   https://help.minecraft.net — "third-party Minecraft launcher" approval) with that client ID. Approval is at Mojang's discretion and can take days; until approved, Minecraft Services returns 403 after a successful Microsoft/Xbox sign-in.
+6. On the TrimUI, put the ID in `/opt/trimcraft/trimcraft.conf`:
+   `TRIMCRAFT_MS_CLIENT_ID=<your-client-id>`
+   (the launcher reads it at UI start; no restart of muOS needed, just reopen TrimCraft).
+7. In TrimCraft: Accounts tab → **+ Add Microsoft account** → a device code appears big on screen → open https://microsoft.com/link on your phone/PC, enter the code, sign in. The handheld polls and stores the account (0600 file under `accounts/`).
+
+Never share the client ID *secret* (public-client apps have none) and never paste refresh tokens anywhere. Do not copy another launcher's client ID or XMCL tokens.
+
+## 8. Virtual keyboard (controller login test without approval)
+
+Accounts → **+ Offline profile (virtual keyboard)** opens a D-pad/stick
+navigable on-screen keyboard. Typing a username there sets the offline
+profile used by Play (stored in `accounts/offline_username.txt`). This
+is fully testable today before any Azure registration. The virtual
+keyboard must never be used to type a Microsoft password — real
+sign-in is device-code only (§7).
