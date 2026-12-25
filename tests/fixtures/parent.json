@@ -1,0 +1,29 @@
+{
+  "id": "9.9.9-testparent",
+  "type": "release",
+  "mainClass": "net.minecraft.client.main.Main",
+  "minimumLauncherVersion": 21,
+  "javaVersion": {"component": "jre-legacy", "majorVersion": 8},
+  "downloads": {
+    "client": {"sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 1234, "url": "https://example.invalid/client.jar"},
+    "server": {"sha1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 10, "url": "https://example.invalid/server.jar"}
+  },
+  "assetIndex": {"id": "9", "sha1": "cccccccccccccccccccccccccccccccccccccccc", "size": 100, "totalSize": 999, "url": "https://example.invalid/indexes/9.json"},
+  "minecraftArguments": "--username ${auth_player_name} --version ${version_name} --gameDirectory ${game_directory} --assetsDir ${assets_root} --assetIndex ${assets_index_name} --uuid ${auth_uuid} --accessToken ${auth_access_token} --userType ${user_type} --width ${resolution_width} --height ${resolution_height}",
+  "libraries": [
+    {"name": "com.example:plainlib:1.0",
+     "downloads": {"artifact": {"path": "com/example/plainlib/1.0/plainlib-1.0.jar", "sha1": "dddddddddddddddddddddddddddddddddddddddd", "size": 10, "url": "https://example.invalid/plainlib.jar"}}},
+    {"name": "org.example:lwjgl-platform:2.0",
+     "rules": [{"action": "allow"}, {"action": "disallow", "os": {"name": "osx"}}],
+     "natives": {"natives-linux": "natives-linux", "natives-windows": "natives-windows", "natives-osx": "natives-osx"},
+     "downloads": {"classifiers": {
+        "natives-linux": {"sha1": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "size": 20, "url": "https://example.invalid/natives-linux.jar"},
+        "natives-windows": {"sha1": "ffffffffffffffffffffffffffffffffffffffff", "size": 20, "url": "https://example.invalid/natives-windows.jar"},
+        "natives-osx": {"sha1": "1111111111111111111111111111111111111111", "size": 20, "url": "https://example.invalid/natives-osx.jar"}}}},
+    {"name": "org.example:winonly:1.0",
+     "rules": [{"action": "allow", "os": {"name": "windows"}}],
+     "downloads": {"artifact": {"sha1": "2222222222222222222222222222222222222222", "size": 5, "url": "https://example.invalid/winonly.jar"}}},
+    {"name": "org.example:oldlib:1.0",
+     "downloads": {"artifact": {"sha1": "3333333333333333333333333333333333333333", "size": 5, "url": "https://example.invalid/oldlib-1.0.jar"}}}
+  ]
+}

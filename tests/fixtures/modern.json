@@ -1,0 +1,45 @@
+{
+  "id": "26.9.9-testmodern",
+  "type": "release",
+  "mainClass": "net.minecraft.client.main.Main",
+  "minimumLauncherVersion": 21,
+  "javaVersion": {"component": "java-runtime-epsilon", "majorVersion": 25},
+  "downloads": {
+    "client": {"sha1": "6666666666666666666666666666666666666666", "size": 2000, "url": "https://example.invalid/modern-client.jar"}
+  },
+  "assetIndex": {"id": "26", "sha1": "7777777777777777777777777777777777777777", "size": 100, "totalSize": 500, "url": "https://example.invalid/indexes/26.json"},
+  "arguments": {
+    "game": [
+      "--username", "${auth_player_name}",
+      "--version", "${version_name}",
+      "--gameDirectory", "${game_directory}",
+      "--assetsDir", "${assets_root}",
+      "--assetIndex", "${assets_index_name}",
+      "--uuid", "${auth_uuid}",
+      "--accessToken", "${auth_access_token}",
+      "--userType", "${user_type}",
+      "--versionType", "${version_type}",
+      "--width", "${resolution_width}",
+      "--height", "${resolution_height}",
+      {"rules": [{"action": "allow", "features": {"is_demo_user": true}}], "value": "--demo"}
+    ],
+    "jvm": [
+      "-Djava.library.path=${natives_directory}",
+      "-Dminecraft.launcher.brand=${launcher_name}",
+      {"rules": [{"action": "allow", "os": {"name": "windows"}}], "value": ["-XX:HeapDumpPath=winonly"]},
+      {"rules": [{"action": "allow", "os": {"arch": "x86"}}], "value": ["-Xss1M"]}
+    ]
+  },
+  "libraries": [
+    {"name": "org.example:modernlib:3.0",
+     "downloads": {"artifact": {"sha1": "8888888888888888888888888888888888888888", "size": 10, "url": "https://example.invalid/modernlib.jar"}}},
+    {"name": "org.lwjgl:lwjgl:3.4.0",
+     "downloads": {"artifact": {"sha1": "9999999999999999999999999999999999999999", "size": 10, "url": "https://example.invalid/lwjgl.jar"}}},
+    {"name": "org.lwjgl:lwjgl:3.4.0:natives-linux",
+     "rules": [{"action": "allow", "os": {"name": "linux"}}],
+     "downloads": {"artifact": {"sha1": "abababababababababababababababababababab", "size": 10, "url": "https://example.invalid/lwjgl-natives-linux.jar"}}},
+    {"name": "org.lwjgl:lwjgl:3.4.0:natives-windows",
+     "rules": [{"action": "allow", "os": {"name": "windows"}}],
+     "downloads": {"artifact": {"sha1": "acacacacacacacacacacacacacacacacacacacac", "size": 10, "url": "https://example.invalid/lwjgl-natives-windows.jar"}}}
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "_comment": "TrimCraft controller mapping — PROBE-BASED DEFAULTS, UNVERIFIED ON DEVICE. SDL2 'mali' driver on TrimUI Smart Pro + muOS/PortMaster may report buttons/axes differently from standard SDL_GameController (Xbox-style) mapping below. MUST verify on device with a probe run (see docs/UI.md 'On-device probe checklist') and adjust this file there if needed. Button indices are SDL2 convention: 0=A(south) 1=B(east) 2=X(west) 3=Y(north) 4=L1 5=R1 6=L2 7=R2 11=DpadUp 12=DpadDown 13=DpadLeft 14=DpadRight. Namespace note: some builds swap A/B positions for the physical labels; if confirm/back feel swapped, swap 0<->1 here, do not change code.",
+  "keyboard": {
+    "confirm": ["return", "kp_enter", "space"],
+    "back": ["escape", "backspace"],
+    "context": ["x"],
+    "options": ["y"],
+    "tabL": ["tab", "q"],
+    "tabR": ["e"],
+    "up": ["up", "w"],
+    "down": ["down", "s"],
+    "left": ["left", "a"],
+    "right": ["right", "d"],
+    "quit": ["f4"]
+  },
+  "gamepad_buttons": {
+    "confirm": 0,
+    "back": 1,
+    "context": 2,
+    "options": 3,
+    "tabL": 4,
+    "tabR": 5,
+    "up": 11,
+    "down": 12,
+    "left": 13,
+    "right": 14
+  },
+  "hat": {
+    "up": 1,
+    "down": 4,
+    "left": 8,
+    "right": 2
+  },
+  "stick": {
+    "comment": "Left stick drives up/down/left/right when past deadzone. Initial delay then auto-repeat. D-pad unaffected.",
+    "deadzone": 0.5,
+    "initial_delay_ms": 350,
+    "repeat_ms": 120,
+    "axes": {"x": 0, "y": 1}
+  }
+}

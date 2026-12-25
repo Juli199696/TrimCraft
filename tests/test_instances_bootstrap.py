@@ -1,0 +1,153 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from launcher import bootstrap as boot
+from launcher.instances import (create_instance, list_instances,
+                                load_instance)
+
+
+class TestInstances(unittest.TestCase):
+    def test_create_and_load(self):
+        with tempfile.TemporaryDirectory() as td:
+            inst = create_instance(td, "mc112", "1.12.2", loader="forge",
+                                   loader_version="1.12.2-14.23.5.2864",
+                                   jvm_profile="maxfps", width=854, height=480)
+            game = Path(inst.game_dir)
+            self.assertTrue((game / "saves").is_dir())
+            self.assertTrue((game / "mods").is_dir())
+            loaded = load_instance(td, "mc112")
+            self.assertEqual(loaded.mc_version, "1.12.2")
+            self.assertEqual(loaded.loader, "forge")
+            self.assertEqual(loaded.jvm_profile, "maxfps")
+            self.assertEqual(list_instances(td), ["mc112"])
+
+    def test_bad_loader_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                create_instance(td, "x", "1.12.2", loader="optifine")
+
+
+class TestBootstrapDetection(unittest.TestCase):
+    """Native muOS app: no PortMaster sourcing anywhere."""
+    def test_env_home_wins(self):
+        self.assertEqual(boot.detect_home({"TRIMCRAFT_HOME": "/opt/trimcraft"}),
+                         Path("/opt/trimcraft"))
+
+    def test_existing_candidate_wins(self):
+        with tempfile.TemporaryDirectory() as td:
+            cand = Path(td) / "mnt" / "TrimCraft"
+            cand.mkdir(parents=True)
+            # /opt/trimcraft does not exist on host -> next candidate used
+            self.assertEqual(
+                boot.detect_home({}, candidates=[str(Path(td) / "nope"), str(cand)]),
+                cand)
+
+    def test_fallback_when_nothing_exists(self):
+        fb = Path("/tmp/nowhere-trimcraft/home")
+        self.assertEqual(boot.detect_home({}, candidates=["/nope-surely"], fallback=fb), fb)
+
+    def test_paths_resolve_from_fake_tree(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "TrimCraft"
+            (home / "libs").mkdir(parents=True)
+            squashfs = home / "libs" / boot.WESTON_SQUASHFS_NAME
+            squashfs.write_bytes(b"fake-squashfs")
+            paths = boot.TrimCraftPaths.resolve(
+                env={"TRIMCRAFT_HOME": str(home)}, candidates=[])
+            self.assertEqual(paths.home, home)
+            self.assertEqual(paths.cache, home / "cache")
+            self.assertEqual(paths.runtimes, home / "runtimes")
+            self.assertEqual(paths.weston_squashfs, squashfs)
+            # env override for cache
+            paths2 = boot.TrimCraftPaths.resolve(
+                env={"TRIMCRAFT_HOME": str(home),
+                     "TRIMCRAFT_CACHE": "/opt/trimcraft/cache"}, candidates=[])
+            self.assertEqual(paths2.cache, Path("/opt/trimcraft/cache"))
+
+    def test_legacy_weston_only_as_fallback_search(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            (home / "libs").mkdir(parents=True)
+            legacy = Path(td) / "legacy" / boot.WESTON_SQUASHFS_NAME
+            legacy.parent.mkdir(parents=True)
+            legacy.write_bytes(b"legacy")
+            paths = boot.TrimCraftPaths.resolve(
+                env={"TRIMCRAFT_HOME": str(home)}, candidates=[])
+            # no bundled copy -> legacy path found via explicit fallback arg
+            found = boot.find_weston_squashfs(paths, legacy_fallback=str(legacy))
+            self.assertEqual(found, legacy)
+
+    def test_config_file_parsed(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            (home / "trimcraft.conf").write_text(
+                "# comment\nTRIMCRAFT_SDL_VIDEODRIVER=x11\n", encoding="utf-8")
+            self.assertEqual(boot.parse_config_file(home / "trimcraft.conf")
+                             ["TRIMCRAFT_SDL_VIDEODRIVER"], "x11")
+
+
+class TestBootstrapPlan(unittest.TestCase):
+    def _fake_home(self, td):
+        home = Path(td) / "TrimCraft"
+        libs = home / "libs"
+        libs.mkdir(parents=True)
+        (libs / boot.WESTON_SQUASHFS_NAME).write_bytes(b"x")
+        (libs / "libGL_core4es.so").write_bytes(b"fake-gl")
+        return home
+
+    def test_plan_mounts_and_env(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = self._fake_home(td)
+            mount = Path(td) / "weston-mnt"
+            paths = boot.TrimCraftPaths.resolve(
+                env={"TRIMCRAFT_HOME": str(home),
+                     "TRIMCRAFT_WESTON_MOUNT": str(mount)}, candidates=[])
+            plan = boot.build_bootstrap_plan(paths, backend="crusty_glx_core4es",
+                                             env={})
+            self.assertEqual(len(plan.mounts), 2)
+            self.assertEqual(plan.mounts[0].argv[:2], ["mount", "-o"])
+            self.assertIn("loop,ro", plan.mounts[0].argv)
+            self.assertEqual(plan.mounts[1].argv[:3],
+                             ["mount", "--bind", str(home / "libs" / "libGL_core4es.so")])
+            self.assertEqual(plan.env["SDL_VIDEODRIVER"], "wayland")
+            self.assertEqual(plan.env["TRIMCRAFT_GRAPHICS_BACKEND"],
+                             "crusty_glx_core4es")
+            self.assertEqual(plan.warnings, [])
+
+    def test_plan_without_squashfs_warns(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            paths = boot.TrimCraftPaths.resolve(
+                env={"TRIMCRAFT_HOME": str(home)}, candidates=[])
+            paths.weston_squashfs = None
+            plan = boot.build_bootstrap_plan(
+                paths, backend="", env={})
+            # legacy fallback file does not exist on host either
+            self.assertTrue(plan.warnings)
+
+    def test_cleanup_reverse_order_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = self._fake_home(td)
+            mount = Path(td) / "weston-mnt"
+            paths = boot.TrimCraftPaths.resolve(
+                env={"TRIMCRAFT_HOME": str(home),
+                     "TRIMCRAFT_WESTON_MOUNT": str(mount)}, candidates=[])
+            plan = boot.build_bootstrap_plan(paths, backend="crusty_glx_core4es",
+                                             env={})
+            calls = []
+            def runner(argv, **kw):
+                calls.append(list(argv))
+                return None
+            b = boot.Bootstrap(plan, runner=runner)
+            b.mount_all()
+            b.cleanup()
+            b.cleanup()  # idempotent
+            self.assertEqual(len(calls), 4)  # 2 mounts + 2 unmounts
+            # libGL bind unmounted before squashfs
+            self.assertIn("libGL.so", calls[2][-1])
+            self.assertEqual(calls[3], ["umount", str(mount)])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,13 @@
+{
+  "id": "9.9.9-testparent-forge",
+  "type": "release",
+  "mainClass": "net.minecraft.launchwrapper.Launch",
+  "inheritsFrom": "9.9.9-testparent",
+  "javaVersion": {"component": "jre-legacy", "majorVersion": 8},
+  "libraries": [
+    {"name": "org.example:oldlib:2.0",
+     "downloads": {"artifact": {"sha1": "4444444444444444444444444444444444444444", "size": 6, "url": "https://example.invalid/oldlib-2.0.jar"}}},
+    {"name": "net.minecraftforge:forge:9.9.9",
+     "downloads": {"artifact": {"sha1": "5555555555555555555555555555555555555555", "size": 7, "url": "https://example.invalid/forge.jar"}}}
+  ]
+}

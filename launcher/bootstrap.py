@@ -1,0 +1,283 @@
+"""Native muOS bootstrap -- NO PortMaster dependency.
+
+TrimCraft is a self-contained muOS application. Its entry script lives in
+the muOS Apps/Ports path and calls this module, which:
+
+1. detects its home directory itself ($TRIMCRAFT_HOME, else the internal
+   ext4 payload dir /opt/trimcraft when present, else /mnt/mmc/TrimCraft),
+2. locates weston_pkg_0.2.squashfs (bundled copy in $TRIMCRAFT_HOME/libs/
+   first; an existing copy under /mnt/mmc/MUOS/PortMaster/libs/ is only a
+   *fallback search location* if already on the card -- never sourced,
+   no harbourmaster, no PM_CAN_MOUNT / get_controls),
+3. loop-mounts the squashfs and bind-mounts the patched libGL.so for the
+   selected graphics backend (crusty_glx_core4es for 26.4.1,
+   crusty_glx_gl4es for 1.12.2) over the weston mount's libGL,
+4. sets the SDL/weston environment and launches the JVM,
+5. on exit (signal or normal) unmounts everything and kills the JVM
+   process group.
+
+All paths are configurable via environment / a simple KEY=VALUE config
+file [<home>/trimcraft.conf]. Defaults are the muOS device paths; host
+tests exercise the pure path-detection/planning logic against fake
+filesystem trees, so no device is needed here.
+"""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence
+
+WESTON_SQUASHFS_NAME = "weston_pkg_0.2.squashfs"
+
+# muOS defaults (device). Internal ext4 is preferred for cache/payload.
+DEFAULT_HOME_CANDIDATES = ("/opt/trimcraft", "/mnt/mmc/TrimCraft")
+LEGACY_WESTON_FALLBACK = f"/mnt/mmc/MUOS/PortMaster/libs/{WESTON_SQUASHFS_NAME}"
+
+BACKEND_LIBGL = {
+    "crusty_glx_core4es": "libGL_core4es.so",   # patched Core4ES libGL (26.4.1)
+    "crusty_glx_gl4es": "libGL_gl4es.so",       # patched gl4es libGL (1.12.2)
+}
+
+# env vars honoured (env > config > default)
+ENV_KEYS = (
+    "TRIMCRAFT_HOME", "TRIMCRAFT_CACHE", "TRIMCRAFT_RUNTIMES",
+    "TRIMCRAFT_WESTON_SQUASHFS", "TRIMCRAFT_WESTON_MOUNT",
+    "TRIMCRAFT_GRAPHICS_BACKEND", "TRIMCRAFT_LIBGL_DIR",
+    "TRIMCRAFT_SDL_VIDEODRIVER", "TRIMCRAFT_XDG_RUNTIME_DIR",
+)
+
+
+def parse_config_file(path) -> Dict[str, str]:
+    """Minimal KEY=VALUE parser (device Python may predate tomllib)."""
+    p = Path(path)
+    out: Dict[str, str] = {}
+    if not p.is_file():
+        return out
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def detect_home(env: Optional[Dict[str, str]] = None,
+                candidates: Sequence[str] = DEFAULT_HOME_CANDIDATES,
+                fallback: Optional[Path] = None) -> Path:
+    """$TRIMCRAFT_HOME > first existing candidate > fallback (cwd-based)."""
+    env = os.environ if env is None else env
+    if env.get("TRIMCRAFT_HOME"):
+        return Path(env["TRIMCRAFT_HOME"])
+    for cand in candidates:
+        if Path(cand).is_dir():
+            return Path(cand)
+    return Path(fallback) if fallback is not None else Path.cwd() / "trimcraft-home"
+
+
+@dataclass
+class TrimCraftPaths:
+    home: Path                      # TRIMCRAFT_HOME (payload + config)
+    cache: Path                     # shared download cache
+    instances: Path
+    runtimes: Path                  # jre8/ jre17/ jre21/ jre25/
+    libs: Path                      # bundled weston squashfs + patched libGL
+    weston_squashfs: Optional[Path] = None
+    weston_mount: Path = Path("/tmp/trimcraft-weston")
+    libgl_dir: Path = Path("")      # filled from <libs> or env
+
+    @classmethod
+    def resolve(cls, env: Optional[Dict[str, str]] = None,
+                candidates: Sequence[str] = DEFAULT_HOME_CANDIDATES,
+                fallback: Optional[Path] = None,
+                config: Optional[Dict[str, str]] = None) -> "TrimCraftPaths":
+        env = dict(os.environ if env is None else env)
+        cfg = dict(config or {})
+        home = detect_home(env, candidates, fallback)
+        cfg.update(parse_config_file(home / "trimcraft.conf"))
+        def pick(key: str, default: str = "") -> str:
+            return env.get(key) or cfg.get(key) or default
+        home = Path(pick("TRIMCRAFT_HOME", str(home)))
+        libs = home / "libs"
+        paths = cls(
+            home=home,
+            cache=Path(pick("TRIMCRAFT_CACHE", str(home / "cache"))),
+            instances=home / "instances",
+            runtimes=Path(pick("TRIMCRAFT_RUNTIMES", str(home / "runtimes"))),
+            libs=libs,
+            weston_squashfs=None,
+            weston_mount=Path(pick("TRIMCRAFT_WESTON_MOUNT",
+                                   "/tmp/trimcraft-weston")),
+            libgl_dir=Path(pick("TRIMCRAFT_LIBGL_DIR", str(libs))),
+        )
+        explicit = pick("TRIMCRAFT_WESTON_SQUASHFS")
+        paths.weston_squashfs = Path(explicit) if explicit else \
+            find_weston_squashfs(paths)
+        return paths
+
+    def graphics_backend_for(self, env: Optional[Dict[str, str]] = None,
+                             config: Optional[Dict[str, str]] = None) -> str:
+        env = os.environ if env is None else env
+        return (env.get("TRIMCRAFT_GRAPHICS_BACKEND")
+                or (config or {}).get("TRIMCRAFT_GRAPHICS_BACKEND") or "")
+
+    def patched_libgl(self, backend: str) -> Optional[Path]:
+        name = BACKEND_LIBGL.get(backend)
+        if not name:
+            return None
+        for cand in (self.libgl_dir / name, self.libs / name):
+            if cand.is_file():
+                return cand
+        return None
+
+
+def find_weston_squashfs(paths: TrimCraftPaths,
+                         legacy_fallback: str = LEGACY_WESTON_FALLBACK) -> Optional[Path]:
+    """Bundled copy first, legacy on-card copy only as a search fallback."""
+    for cand in (paths.libs / WESTON_SQUASHFS_NAME,
+                 paths.home / WESTON_SQUASHFS_NAME,
+                 Path(legacy_fallback)):
+        if cand.is_file():
+            return cand
+    return None
+
+
+@dataclass
+class MountStep:
+    argv: List[str]
+    cleanup_argv: List[str]
+    description: str = ""
+
+
+@dataclass
+class BootstrapPlan:
+    paths: TrimCraftPaths
+    mounts: List[MountStep] = field(default_factory=list)
+    env: Dict[str, str] = field(default_factory=dict)
+    warnings: List[str] = field(default_factory=list)
+
+
+def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
+                         env: Optional[Dict[str, str]] = None) -> BootstrapPlan:
+    """Pure plan construction (no execution) -- unit-tested on host."""
+    env = dict(os.environ if env is None else env)
+    plan = BootstrapPlan(paths=paths)
+    squashfs = paths.weston_squashfs or find_weston_squashfs(paths)
+    if squashfs is None:
+        plan.warnings.append(
+            f"{WESTON_SQUASHFS_NAME} not found under {paths.libs} "
+            f"(or legacy fallback); weston libs unavailable")
+    else:
+        paths.weston_mount.mkdir(parents=True, exist_ok=True)
+        plan.mounts.append(MountStep(
+            argv=["mount", "-o", "loop,ro", str(squashfs), str(paths.weston_mount)],
+            cleanup_argv=["umount", str(paths.weston_mount)],
+            description=f"weston squashfs {squashfs} -> {paths.weston_mount}"))
+        if backend:
+            libgl = paths.patched_libgl(backend)
+            target = paths.weston_mount / "lib" / "libGL.so"
+            if libgl is None:
+                plan.warnings.append(
+                    f"patched libGL for backend {backend!r} not found in "
+                    f"{paths.libgl_dir}; skipping bind-mount")
+            else:
+                plan.mounts.append(MountStep(
+                    argv=["mount", "--bind", str(libgl), str(target)],
+                    cleanup_argv=["umount", str(target)],
+                    description=f"bind-mount {backend} libGL over {target}"))
+    # SDL / weston environment (overridable via env/config)
+    plan.env = {
+        "TRIMCRAFT_HOME": str(paths.home),
+        "TRIMCRAFT_CACHE": str(paths.cache),
+        "SDL_VIDEODRIVER": env.get("TRIMCRAFT_SDL_VIDEODRIVER")
+        or _config_value(paths) or "wayland",
+        "XDG_RUNTIME_DIR": env.get("TRIMCRAFT_XDG_RUNTIME_DIR")
+        or _config_value(paths, "TRIMCRAFT_XDG_RUNTIME_DIR") or "/tmp",
+    }
+    if paths.weston_squashfs:
+        plan.env["TRIMCRAFT_WESTON_MOUNT"] = str(paths.weston_mount)
+    if backend:
+        plan.env["TRIMCRAFT_GRAPHICS_BACKEND"] = backend
+    return plan
+
+
+def _config_value(paths: TrimCraftPaths, key: str = "TRIMCRAFT_SDL_VIDEODRIVER") -> str:
+    # NOTE: the SDL default above ("wayland") applies when unset; this is
+    # only consulted for an explicit config value.
+    cfg = parse_config_file(paths.home / "trimcraft.conf")
+    return cfg.get(key, "") if key != "TRIMCRAFT_SDL_VIDEODRIVER" else \
+        cfg.get(key, "")
+
+
+Runner = Callable[..., object]
+
+
+def _default_runner(argv, **kw):
+    return subprocess.run(argv, **kw)
+
+
+class Bootstrap:
+    """Executes a BootstrapPlan and guarantees cleanup (reverse order)."""
+
+    def __init__(self, plan: BootstrapPlan, runner: Runner = None):
+        self.plan = plan
+        self._run = runner or _default_runner
+        self._mounted: List[MountStep] = []
+        self.process: Optional[object] = None
+
+    def mount_all(self) -> None:
+        for step in self.plan.mounts:
+            self._run(step.argv, check=True)
+            self._mounted.append(step)
+
+    def cleanup(self) -> None:
+        """Unmount in reverse order; kill the JVM process group if running.
+        Idempotent: safe to call from signal handlers / finally blocks."""
+        proc = self.process
+        if proc is not None and getattr(proc, "poll", lambda: 0)() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        self.process = None
+        while self._mounted:
+            step = self._mounted.pop()
+            try:
+                self._run(step.cleanup_argv, check=False)
+            except Exception:
+                pass
+
+    def launch(self, argv: Sequence[str], cwd: Optional[str] = None):
+        """Run the JVM with the bootstrap environment; cleanup on exit."""
+        env = dict(os.environ)
+        env.update(self.plan.env)
+        self.mount_all()
+        try:
+            self.process = subprocess.Popen(
+                list(argv), cwd=cwd, env=env, start_new_session=True)
+            return self.process.wait()
+        finally:
+            self.cleanup()
+
+    def __enter__(self):
+        self.mount_all()
+        return self
+
+    def __exit__(self, *exc):
+        self.cleanup()
+        return False
+
+
+def install_signal_handlers(bootstrap: Bootstrap) -> None:
+    """SIGINT/SIGTERM -> cleanup mounts + JVM group, then exit 128+sig."""
+    def _handler(signum, _frame):
+        bootstrap.cleanup()
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGINT, _handler)
+    signal.signal(signal.SIGTERM, _handler)

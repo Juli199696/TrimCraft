@@ -1,0 +1,7 @@
+{
+  "latest": {"release": "26.9.9-testmodern", "snapshot": "26.9.9-testmodern"},
+  "versions": [
+    {"id": "26.9.9-testmodern", "type": "release", "url": "https://example.invalid/modern.json", "sha1": "6666666666666666666666666666666666666666", "complianceLevel": 1},
+    {"id": "9.9.9-testparent", "type": "release", "url": "https://example.invalid/parent.json", "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "complianceLevel": 1}
+  ]
+}

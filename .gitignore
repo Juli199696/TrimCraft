@@ -1,0 +1,33 @@
+# TrimCraft -- never commit game payloads, caches, tokens or logs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# caches / shared download cache / instances / runtimes
+cache/
+instances/
+runtimes/
+libs/
+*.squashfs
+*.part
+
+# game files (proprietary -- downloaded at runtime, never redistributed)
+*.jar
+*.zip
+*.tar.gz
+versions/
+assets/
+minecraft-exported-*.zip
+
+# auth / tokens / profiles
+*token*
+*auth*.json
+accounts.json
+launcher_accounts.json
+
+# logs / local config
+*.log
+logs/
+trimcraft.conf.local
+.env
+.DS_Store
