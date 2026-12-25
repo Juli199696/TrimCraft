@@ -127,13 +127,21 @@ def build_launch(home, instance_name: str, plat=None):
         _cds_args = [f"-XX:ArchiveClassesAtExit={_cds}"]
     else:
         _cds_args = []
+    # Diagnostic javaagent (glyph-upload PATCHLOG/suppress): Java 25
+    # bytecode ONLY — must never reach Java 8/17 launches (fatal
+    # UnsupportedClassVersionError). Gated on major>=25 + file present.
+    _agent_args = []
+    _agent_jar = paths.home / "patch" / "agent.jar"
+    if major and major >= 25 and _agent_jar.is_file() and \
+            _os.environ.get("TRIMCRAFT_NO_AGENT") != "1":
+        _agent_args = [f"-javaagent:{_agent_jar}"]
     cmd = build_command(ver, LaunchOptions(
         java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
         auth=_select_auth(paths, inst, ver.is_modern), width=inst.width,
         height=inst.height, jvm_profile=inst.jvm_profile,
         graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir),
         natives_dir=natives_dir,
-        extra_jvm_args=_cds_args + [
+        extra_jvm_args=_cds_args + _agent_args + [
             f"-Dorg.lwjgl.system.SharedLibraryExtractPath={natives_dir}/lwjgl",
         ]), plat)
     # Device launch: westonwrap renders via Crusty/Core4ES (or GL4ES).
