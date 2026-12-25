@@ -73,6 +73,14 @@ Contributing factors found by inspection (2026-12-26):
   re-enabled (swappiness 60), `-Xms256M -Xmx448M`, tuned options
   (renderDistance 4, simulationDistance 5, mipmaps 0, clouds off,
   biomeBlend 0, entityDistanceScaling 0.5, maxFps 30).
+  **Result: reached title/menu rendering** (all atlases created
+  03:59:01, GPU 29%/3D 7%, user-visible loading screen → menu).
+  Peak RSS 602 MB, swap used ≈216 MB and rising, MemAvailable ≈85 MB.
+  See `MEMORY_OPTIMIZATION.md`.
+  **Controller input was missing** because gptokeyb was skipped in SSH
+  test scripts; started mid-run with
+  `LD_PRELOAD=libinterpose.aarch64.so gptokeyb2 java -c minecraft.gptk`
+  (same mapping/binary as working 1.12.2 port).
 - Next: profile with `-XX:NativeMemoryTracking=summary` + `jcmd`
   during startup/font-loading to split heap vs metaspace vs thread
   stacks vs direct/native. NMT adds overhead — account for it.
