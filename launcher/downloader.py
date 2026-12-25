@@ -107,7 +107,7 @@ def plan_downloads(version: Version, cache_root, plat: Optional[PlatformInfo] = 
             version.asset_index["url"],
             cache / "assets" / "indexes" / f"{version.asset_index_id}.json",
             version.asset_index.get("sha1", ""),
-            int(version.asset_index.get("totalSize", 0) or 0),
+            int(version.asset_index.get("size", 0) or 0),
             "asset-index", version.asset_index_id))
     if asset_index_data:
         items.extend(asset_objects(cache, asset_index_data))
