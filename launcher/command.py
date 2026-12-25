@@ -199,6 +199,9 @@ def build_command(version: Version, options: Optional[LaunchOptions] = None,
             "-Dfml.ignorePatchDiscrepancies=true",
             f"-Dminecraft.client.jar={cache}/versions/{version.id}/{version.id}.jar",
         ]
+        _log4j = cache / "versions" / version.id / "log4j2.xml"
+        if _log4j.is_file():
+            argv.append(f"-Dlog4j.configurationFile={_log4j}")
         argv += ["-cp", sep.join(classpath), version.main_class]
         legacy = version.minecraft_arguments or (
             "--username ${auth_player_name} --version ${version_name} "
