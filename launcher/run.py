@@ -207,11 +207,23 @@ def main(argv=None) -> int:
     finally:
         splash.close()
     if boot.plan.env.get("TRIMCRAFT_WRAPPER") == "mini":
-        return boot.launch_mini(
+        rc = boot.launch_mini(
             cmd_argv, cwd=cwd, weston_dir=str(paths.weston_mount),
             gfxmode=boot.plan.env.get("TRIMCRAFT_GFXMODE", ""),
             skip_mount=True)
-    return boot.launch(cmd_argv, cwd=cwd, skip_mount=True)
+    else:
+        rc = boot.launch(cmd_argv, cwd=cwd, skip_mount=True)
+    # Return-to-UI loop: Play set TRIMCRAFT_RETURN_TO_UI; after the
+    # game exits (normally, crash, or Start+Select), re-exec the UI
+    # instead of dropping to the frontend. The user then closes
+    # TrimCraft from the UI (B / Exit row) -> clean frontend return.
+    import os as _os
+    if _os.environ.get("TRIMCRAFT_RETURN_TO_UI") == "1":
+        _os.chdir(str(paths.home))
+        _os.execvpe(sys.executable,
+                    [sys.executable, "-m", "launcher.ui"],
+                    _os.environ)
+    return rc
 
 
 if __name__ == "__main__":

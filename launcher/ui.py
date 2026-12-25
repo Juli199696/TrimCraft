@@ -1107,10 +1107,16 @@ class TrimCraftApp:
             self.quit_requested = True
 
     def launch_instance(self, key: str, label: str) -> None:
-        """Play pressed: hand off (in tests exec_fn records close-before-exec)."""
+        """Play pressed: hand off (in tests exec_fn records close-before-exec).
+
+        Sets TRIMCRAFT_RETURN_TO_UI so launcher.run re-execs this UI
+        after the game exits (select instance -> play -> close game ->
+        back in menu -> B/Exit closes TrimCraft to the frontend)."""
         cmd = self.launch_cmd_factory(key, label)
         self.status = f"Launching {label} (UI exits first)..."
-        handoff_to_launch(cmd, self.renderer, exec_fn=self.exec_fn)
+        env = dict(os.environ)
+        env["TRIMCRAFT_RETURN_TO_UI"] = "1"
+        handoff_to_launch(cmd, self.renderer, exec_fn=self.exec_fn, env=env)
         # Only reached if exec_fn returns (test injection / forked fallback).
         self.quit_requested = True
 
