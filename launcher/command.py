@@ -187,6 +187,18 @@ def build_command(version: Version, options: Optional[LaunchOptions] = None,
     else:
         argv.append(f"-Djava.library.path={natives_dir}")
         argv.append("-DTrimCraft.natives=" + str(natives_dir))
+        # Legacy (1.12.2-Forge / 1.7.10) JVM props from the proven
+        # PortMaster scripts; harmless for vanilla legacy too.
+        argv += [
+            "-Dfile.encoding=UTF-8",
+            "-Dsun.stdout.encoding=UTF-8",
+            "-Dsun.stderr.encoding=UTF-8",
+            "-Dlog4j2.formatMsgNoLookups=true",
+            "-Duser.home=null",
+            "-Dfml.ignoreInvalidMinecraftCertificates=true",
+            "-Dfml.ignorePatchDiscrepancies=true",
+            f"-Dminecraft.client.jar={cache}/versions/{version.id}/{version.id}.jar",
+        ]
         argv += ["-cp", sep.join(classpath), version.main_class]
         legacy = version.minecraft_arguments or (
             "--username ${auth_player_name} --version ${version_name} "

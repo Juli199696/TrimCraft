@@ -14,12 +14,58 @@ import argparse
 import sys
 from pathlib import Path
 
-from .bootstrap import (Bootstrap, TrimCraftPaths, build_bootstrap_plan,
-                        install_signal_handlers)
+from .bootstrap import (Bootstrap, MountStep, TrimCraftPaths,
+                        build_bootstrap_plan, install_signal_handlers,
+                        parse_config_file)
 from .command import build_command, offline_profile, LaunchOptions, suggested_graphics_backend
 from .instances import load_instance
 from .java_manager import find_java, major_for, runtime_dir_name
 from .models import PlatformInfo, resolve_version, resolve_version_cached
+
+
+def _select_auth(paths, inst, modern: bool):
+    """MS account (if signed in) else offline profile.
+
+    Offline username may be set via the UI virtual keyboard
+    (accounts/offline_username.txt). Legacy versions use the proven
+    --accessToken 0 form. Never logs token values.
+    """
+    import os as _os
+    username = inst.username or "Player"
+    uf = paths.home / "accounts" / "offline_username.txt"
+    try:
+        if uf.is_file():
+            username = uf.read_text(encoding="utf-8").strip() or username
+    except Exception:
+        pass
+    try:
+        from .auth import AccountStore, AuthClient
+        from .command import AuthProfile
+        store = AccountStore(str(paths.home / "accounts"))
+        accts = store.list_accounts()
+        cfg = parse_config_file(paths.home / "trimcraft.conf")
+        cid = _os.environ.get("TRIMCRAFT_MS_CLIENT_ID") or \
+            cfg.get("TRIMCRAFT_MS_CLIENT_ID", "")
+        if accts and cid:
+            acct = AuthClient(client_id=cid).ensure_valid(accts[0],
+                                                           store=store)
+            uid = acct.profile_id or ""
+            if len(uid) == 32 and all(c in "0123456789abcdefABCDEF"
+                                      for c in uid):
+                uid = "-".join([uid[:8], uid[8:12], uid[12:16],
+                                uid[16:20], uid[20:]])
+            return AuthProfile(username=acct.profile_name or username,
+                               uuid=uid,
+                               access_token=acct.mc_access_token,
+                               user_type="msa")
+    except Exception as exc:  # fall back to offline, no secrets in msg
+        print(f"trimcraft: MS auth unavailable ({type(exc).__name__}); "
+              f"using offline profile")
+    auth = offline_profile(username)
+    if not modern:
+        auth.access_token = "0"
+        auth.user_type = "msa"
+    return auth
 
 
 def build_launch(home, instance_name: str, plat=None):
@@ -40,6 +86,33 @@ def build_launch(home, instance_name: str, plat=None):
     backend = suggested_graphics_backend(inst.mc_version)
     plan = build_bootstrap_plan(paths, backend=backend)
     natives_dir = str(paths.home / "natives")
+    if not ver.is_modern:
+        # Legacy patched LWJGL2 natives live in the 1.7.10 version dir
+        # (proven .start scripts point java.library.path there).
+        _base = inst.mc_version.replace("-Forge", "")
+        _cand = paths.cache / "versions" / _base / "natives-linux-arm64"
+        if _cand.is_dir():
+            natives_dir = str(_cand)
+    if major == 8:
+        # Java 8 runtime ships as a squashfs (device-verified path);
+        # mount it at runtimes/jre8 for this launch.
+        _sq = None
+        for _c in (paths.libs / "zulu8.86.0.25-ca-jdk8.0.452-linux.squashfs",
+                   Path("/mnt/mmc/MUOS/PortMaster/libs/"
+                        "zulu8.86.0.25-ca-jdk8.0.452-linux.squashfs")):
+            if _c.is_file():
+                _sq = _c
+                break
+        if _sq is not None:
+            _dest = paths.runtimes / "jre8"
+            _dest.mkdir(parents=True, exist_ok=True)
+            plan.mounts.append(MountStep(
+                argv=["mount", "-o", "loop,ro", str(_sq), str(_dest)],
+                cleanup_argv=["umount", str(_dest)],
+                description=f"java8 runtime squashfs -> {_dest}"))
+        else:
+            plan.warnings.append("zulu8 squashfs not found; "
+                                 "jre8/bin/java may be missing")
     # Dynamic CDS (Java 25): first run archives at exit, later runs load.
     # Archive is per-instance (classpath/java path must stay stable).
     from .instances import instance_dir as _inst_dir
@@ -56,7 +129,7 @@ def build_launch(home, instance_name: str, plat=None):
         _cds_args = []
     cmd = build_command(ver, LaunchOptions(
         java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
-        auth=offline_profile(inst.username), width=inst.width,
+        auth=_select_auth(paths, inst, ver.is_modern), width=inst.width,
         height=inst.height, jvm_profile=inst.jvm_profile,
         graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir),
         natives_dir=natives_dir,

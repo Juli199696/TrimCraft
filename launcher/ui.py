@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import gc
+from pathlib import Path
 import os
 import sys
 import time
@@ -739,6 +740,101 @@ class DeviceCodeScreen(ListScreen):
         app.status = "Sign-in cancelled."
 
 
+class VirtualKeyboardScreen(ListScreen):
+    """Controller-driven on-screen keyboard (D-pad/stick + A/B).
+
+    Used for offline-profile usernames (and reusable for server
+    addresses / instance names). Never type Microsoft passwords here:
+    real sign-in is the device-code flow (DeviceCodeScreen).
+    on_submit(app, text_or_None) is called on DONE (text) / CANCEL.
+    """
+
+    title = "Virtual Keyboard"
+    ROWS = ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]
+    SPECIAL = ["SPACE", "DEL", "SHIFT", "DONE", "CANCEL"]
+
+    def __init__(self, on_submit=None, initial: str = "",
+                 prompt: str = "Type text"):
+        super().__init__()
+        self.on_submit = on_submit
+        self.buffer = list(initial or "")
+        self.prompt = prompt
+        self.row = 0
+        self.col = 0
+        self.shift = False
+        self._grid = [list(r) for r in self.ROWS] + [list(self.SPECIAL)]
+
+    def _row_len(self, r):
+        return len(self._grid[r])
+
+    def rows(self):
+        out = []
+        for ri, row in enumerate(self._grid):
+            cells = []
+            for ci, ch in enumerate(row):
+                if ri == self.row and ci == self.col:
+                    cells.append(f"[{ch}]")
+                else:
+                    cells.append(ch)
+            out.append(" ".join(cells))
+        return out
+
+    def body_lines(self):
+        text = "".join(self.buffer)
+        return [f"{self.prompt}: {text}_",
+                f"Shift {'ON' if self.shift else 'off'} | "
+                f"A=type B=cancel"]
+
+    def frame(self, app):
+        fr = super().frame(app)
+        fr.selected = self.row
+        return fr
+
+    def hints(self):
+        return {"confirm": "Type key", "back": "Cancel",
+                "tabL": "Prev tab", "tabR": "Next tab"}
+
+    def on_action(self, action, app):
+        if action == "up":
+            self.row = (self.row - 1) % len(self._grid)
+            self.col = min(self.col, self._row_len(self.row) - 1)
+        elif action == "down":
+            self.row = (self.row + 1) % len(self._grid)
+            self.col = min(self.col, self._row_len(self.row) - 1)
+        elif action == "left":
+            self.col = (self.col - 1) % self._row_len(self.row)
+        elif action == "right":
+            self.col = (self.col + 1) % self._row_len(self.row)
+        elif action == "confirm":
+            self._activate(app)
+        elif action == "back":
+            self._finish(app, None)
+        # tabL/tabR/context/options intentionally inert here
+
+    def _activate(self, app):
+        if self.row < len(self.ROWS):
+            ch = self._grid[self.row][self.col]
+            self.buffer.append(ch if self.shift else ch.lower())
+            return
+        key = self.SPECIAL[self.col]
+        if key == "SPACE":
+            self.buffer.append(" ")
+        elif key == "DEL":
+            if self.buffer:
+                self.buffer.pop()
+        elif key == "SHIFT":
+            self.shift = not self.shift
+        elif key == "DONE":
+            self._finish(app, "".join(self.buffer))
+        elif key == "CANCEL":
+            self._finish(app, None)
+
+    def _finish(self, app, text):
+        app.pop_screen()
+        if self.on_submit is not None:
+            self.on_submit(app, text)
+
+
 class AccountsScreen(ListScreen):
     title = "Accounts"
 
@@ -751,7 +847,8 @@ class AccountsScreen(ListScreen):
         self._arm_remove = False
 
     def rows(self):
-        rows = list(self.accounts) + ["+ Add Microsoft account"]
+        rows = list(self.accounts) + ["+ Add Microsoft account",
+                                     "+ Offline profile (virtual keyboard)"]
         if not self.client_configured:
             rows.append("(Microsoft app approval pending: set TRIMCRAFT_MS_CLIENT_ID)")
         return rows
@@ -767,15 +864,84 @@ class AccountsScreen(ListScreen):
             self._arm_remove = False
             self.status = f"Removed {removed}."
             return
-        if idx == len(self.accounts):  # the "+ Add" row
+        if idx == len(self.accounts):  # "+ Add Microsoft account"
             if not self.client_configured:
                 self.status = ("Application approval pending: TRIMCRAFT_MS_CLIENT_ID "
                                "is not set -- see launcher/auth.py docstring.")
                 return
-            app.push_screen(DeviceCodeScreen())
+            self._start_ms_signin(app)
             return
-        self.status = (f"{self.accounts[idx]}: signed in (token refresh handled "
-                       "by auth.ensure_valid before Play).")
+        if idx == len(self.accounts) + 1:  # offline keyboard
+            app.push_screen(VirtualKeyboardScreen(
+                on_submit=self._offline_submitted,
+                prompt="Offline username (3-16 chars)"))
+            return
+        if idx < len(self.accounts):
+            self.status = (f"{self.accounts[idx]}: will be used on Play "
+                           "(token refresh handled by launcher).")
+            return
+        self.status = ("Set TRIMCRAFT_MS_CLIENT_ID in trimcraft.conf "
+                       "after Mojang app approval -- see docs/AUTHENTICATION.md.")
+
+    def _offline_submitted(self, app, text):
+        if not text:
+            self.status = "Offline profile cancelled."
+            return
+        name = "".join(c for c in text.strip() if c.isalnum() or c == "_")[:16]
+        if len(name) < 3:
+            self.status = "Username too short (min 3 chars)."
+            return
+        label = f"{name} (offline)"
+        if label not in self.accounts:
+            self.accounts.append(label)
+        cb = getattr(app, "on_offline_username", None)
+        if cb is not None:
+            cb(name)
+        self.status = f"Offline profile: {name} (used on Play)."
+
+    def _start_ms_signin(self, app):
+        """Threaded device-code flow: request code -> show code screen
+        -> poll (B cancels) -> XBL/XSTS/MC -> save account."""
+        import threading
+        screen_holder = {}
+
+        def worker():
+            screen = None
+            try:
+                from .auth import AccountStore, AuthClient
+                client = AuthClient()
+                device = client.request_device_code()
+                screen = DeviceCodeScreen(device.user_code,
+                                          device.verification_url)
+                screen_holder["screen"] = screen
+                app.push_screen(screen)
+
+                def on_poll(_attempt):
+                    if screen.cancelled:
+                        raise RuntimeError("cancelled")
+
+                account = client.login_with_device_code(device,
+                                                        on_poll=on_poll)
+                store_dir = getattr(app, "account_store_dir", None)
+                if store_dir:
+                    AccountStore(store_dir).save(account)
+                label = account.profile_name or "Microsoft account"
+                if label not in self.accounts:
+                    self.accounts.append(label)
+                app.status = f"Signed in as {label}."
+            except Exception as exc:
+                msg = str(exc)
+                if "cancel" in msg.lower():
+                    app.status = "Sign-in cancelled."
+                else:
+                    app.status = f"Sign-in failed: {msg[:90]}"
+            finally:
+                scr = screen_holder.get("screen")
+                if scr is not None and scr in app.stack:
+                    app.stack.remove(scr)
+
+        self.status = "Contacting Microsoft sign-in..."
+        threading.Thread(target=worker, daemon=True).start()
 
     def options_action(self, app):
         if self.accounts and self.selected < len(self.accounts):
@@ -892,10 +1058,13 @@ def handoff_to_launch(cmd: list[str], renderer, exec_fn=None, env=None) -> None:
 class TrimCraftApp:
     def __init__(self, renderer, mapper=None, *, instances=None,
                  mods=None, account_labels=None, exec_fn=None,
-                 run_diagnostics=None, launch_cmd_factory=None):
+                 run_diagnostics=None, launch_cmd_factory=None,
+                 account_store_dir=None, on_offline_username=None):
         self.renderer = renderer
         self.mapper = mapper or ControllerMapper.from_file()
         self.exec_fn = exec_fn
+        self.account_store_dir = account_store_dir
+        self.on_offline_username = on_offline_username
         self.launch_cmd_factory = launch_cmd_factory or (
             lambda key, label: ["sh", "-c", f"exec ./{key}.start"])
         self.unicode_glyphs = os.environ.get("TRIMCRAFT_GLYPH_MODE") == "unicode"
@@ -1209,6 +1378,22 @@ def headless_selftest() -> int:
             assert "microsoft.com/link" in " ".join(app.current.qr_lines())
             app.draw_once()
             act("back")
+            # Virtual keyboard: type a char, delete it, type another, DONE.
+            kb_text = []
+            kb = VirtualKeyboardScreen(
+                on_submit=lambda _app, t: kb_text.append(t))
+            app.push_screen(kb)
+            act("right"); act("right")          # col2 row0 = '3'
+            act("confirm")                      # buffer "3"
+            act("down")                         # row1 col2 = 'E' -> 'e'
+            act("confirm")                      # buffer "3e"
+            act("down"); act("down"); act("down")  # special row, col2=SHIFT
+            act("left")                         # col1 = DEL
+            act("confirm")                      # buffer "3"
+            act("right"); act("right")          # col3 = DONE
+            act("confirm")                      # submit + pop
+            assert kb_text == ["3"], kb_text
+            assert not isinstance(app.current, VirtualKeyboardScreen)
     visited_titles = set(app.visited)
     expected_titles = [s.title for s in app.screens]  # tab labels may shorten these
     missing = [t for t in expected_titles if t not in visited_titles]
@@ -1251,22 +1436,53 @@ def main(argv=None) -> int:
         print(f"ui: {note}", file=sys.stderr)
     instances = None
     launch_factory = None
+    account_store_dir = None
+    on_offline_username = None
     if not isinstance(renderer, HeadlessTextRenderer):
         # Device path: real instances + Play execs launcher.run, which
         # performs bootstrap mounts, swap, gptokeyb2 and the JVM launch.
         try:
-            from .bootstrap import TrimCraftPaths
-            from .instances import list_instances
-            names = list_instances(TrimCraftPaths.resolve().home)
-            if names:
-                instances = [(n, n) for n in names]
+            from .bootstrap import TrimCraftPaths, parse_config_file
+            from .instances import list_instances, load_instance
+            _paths = TrimCraftPaths.resolve()
+            # Client ID may live in trimcraft.conf (0600 file on device).
+            _cfg = parse_config_file(_paths.home / "trimcraft.conf")
+            if _cfg.get("TRIMCRAFT_MS_CLIENT_ID") and \
+                    not os.environ.get("TRIMCRAFT_MS_CLIENT_ID"):
+                os.environ["TRIMCRAFT_MS_CLIENT_ID"] = \
+                    _cfg["TRIMCRAFT_MS_CLIENT_ID"]
+            account_store_dir = str(_paths.home / "accounts")
+
+            def on_offline_username(name, _home=_paths.home):
+                try:
+                    d = Path(_home) / "accounts"
+                    d.mkdir(parents=True, exist_ok=True)
+                    (d / "offline_username.txt").write_text(
+                        name + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+
+            _labels = []
+            for _n in list_instances(_paths.home):
+                try:
+                    _inst = load_instance(_paths.home, _n)
+                    _lab = f"{_inst.mc_version}"
+                    if _inst.loader and _inst.loader != "vanilla":
+                        _lab += f" {_inst.loader}"
+                    _labels.append((_n, f"{_n}: {_lab}"))
+                except Exception:
+                    _labels.append((_n, _n))
+            if _labels:
+                instances = _labels
         except Exception:
             instances = None
         def launch_factory(key, label):  # noqa: F811
             return [sys.executable, "-m", "launcher.run",
                     "--instance", key]
     app = TrimCraftApp(renderer, instances=instances,
-                       launch_cmd_factory=launch_factory)
+                       launch_cmd_factory=launch_factory,
+                       account_store_dir=account_store_dir,
+                       on_offline_username=on_offline_username)
     if isinstance(renderer, HeadlessTextRenderer):
         # No display: print one frame per scripted step is pointless; show the
         # Home frame once and instruct how to run the selftest. (Interactive
