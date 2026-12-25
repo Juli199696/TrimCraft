@@ -135,9 +135,18 @@ def build_launch(home, instance_name: str, plat=None):
     if major and major >= 25 and _agent_jar.is_file() and \
             _os.environ.get("TRIMCRAFT_NO_AGENT") != "1":
         _agent_args = [f"-javaagent:{_agent_jar}"]
+    _features = {"has_custom_resolution": True}
+    _extra_game = []
+    if getattr(inst, "server", "") and ver.is_modern:
+        _features["has_quick_plays_support"] = True
+        _extra_game = ["--quickPlayMultiplayer", inst.server]
     cmd = build_command(ver, LaunchOptions(
         java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
         auth=_select_auth(paths, inst, ver.is_modern), width=inst.width,
+        height=inst.height, jvm_profile=inst.jvm_profile,
+        graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir),
+        natives_dir=natives_dir, features=_features,
+        extra_game_args=_extra_game,
         height=inst.height, jvm_profile=inst.jvm_profile,
         graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir),
         natives_dir=natives_dir,

@@ -28,6 +28,7 @@ class Instance:
     width: int = 854
     height: int = 480
     username: str = "Player"
+    server: str = ""                 # optional quick-play multiplayer address
 
     def to_dict(self) -> dict:
         # JSON record uses camelCase keys (mcVersion, loaderVersion, ...)
@@ -35,7 +36,7 @@ class Instance:
                 "loader": self.loader, "loaderVersion": self.loader_version,
                 "jvmProfile": self.jvm_profile, "gameDir": self.game_dir,
                 "width": self.width, "height": self.height,
-                "username": self.username}
+                "username": self.username, "server": self.server}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Instance":
@@ -54,7 +55,8 @@ class Instance:
                    game_dir=pick("gameDir", "game_dir"),
                    width=int(pick("width", default=854) or 854),
                    height=int(pick("height", default=480) or 480),
-                   username=pick("username", default="Player"))
+                   username=pick("username", default="Player"),
+                    server=pick("server", default=""))
 
     # camelCase aliases mirroring the JSON record
     @property
