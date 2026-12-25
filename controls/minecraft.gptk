@@ -15,6 +15,7 @@ overlay = clear
 mouse_wheel_amount = 1
 start = esc
 select =  hold_state hotkey 
+guide = hold_state text_input
 a = space
 b = q
 x = e
@@ -41,3 +42,18 @@ x = enter
 y = enter
 
 dpad = tab
+# Virtual keyboard (gptokeyb2 text_input FSM): hold GUIDE (MENU button,
+# SDL guide:b10) to enter text mode, release to exit. In text mode:
+# up/down cycle letter, right = add letter, left/B = backspace,
+# A = enter (confirm field), Start = exit text mode.
+
+[controls:text_input]
+overlay = clear
+charset = extended
+start = pop_state
+up = prev_letter
+down = next_letter
+right = add_letter
+left = "backspace"
+a = "enter"
+b = "backspace"
