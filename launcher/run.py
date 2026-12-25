@@ -40,13 +40,19 @@ def build_launch(home, instance_name: str, plat=None):
     backend = suggested_graphics_backend(inst.mc_version)
     plan = build_bootstrap_plan(paths, backend=backend)
     natives_dir = str(paths.home / "natives")
+    # Dynamic CDS (Java 25): first run archives at exit, later runs load.
+    # Archive is per-instance (classpath/java path must stay stable).
+    from .instances import instance_dir as _inst_dir
+    _cds = _inst_dir(paths.home, instance_name) / "appcds.jsa"
+    _cds_args = [f"-XX:SharedArchiveFile={_cds}"] if _cds.is_file() \
+        else [f"-XX:ArchiveClassesAtExit={_cds}"]
     cmd = build_command(ver, LaunchOptions(
         java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
         auth=offline_profile(inst.username), width=inst.width,
         height=inst.height, jvm_profile=inst.jvm_profile,
         graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir),
         natives_dir=natives_dir,
-        extra_jvm_args=[
+        extra_jvm_args=_cds_args + [
             f"-Dorg.lwjgl.system.SharedLibraryExtractPath={natives_dir}/lwjgl",
         ]), plat)
     # Device launch: westonwrap renders via Crusty/Core4ES (or GL4ES).

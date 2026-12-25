@@ -229,15 +229,22 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
                     argv=["mount", "--bind", str(libgl), str(target)],
                     cleanup_argv=["umount", str(target)],
                     description=f"bind-mount {backend} libGL over {target}"))
-    # SDL / weston environment (overridable via env/config)
+    # SDL / weston environment (overridable via env/config).
+    # NOTE: do NOT default SDL_VIDEODRIVER — the game (SDL3) must use
+    # the system SDL2 'mali' driver via Crusty; forcing "wayland"
+    # crashes 26.4.1 at init ("wayland not available", 04:18:41 crash).
     plan.env = {
         "TRIMCRAFT_HOME": str(paths.home),
         "TRIMCRAFT_CACHE": str(paths.cache),
-        "SDL_VIDEODRIVER": env.get("TRIMCRAFT_SDL_VIDEODRIVER")
-        or _config_value(paths) or "wayland",
-        "XDG_RUNTIME_DIR": env.get("TRIMCRAFT_XDG_RUNTIME_DIR")
-        or _config_value(paths, "TRIMCRAFT_XDG_RUNTIME_DIR") or "/tmp",
     }
+    _sdl_driver = env.get("TRIMCRAFT_SDL_VIDEODRIVER") \
+        or _config_value(paths) or ""
+    if _sdl_driver:
+        plan.env["SDL_VIDEODRIVER"] = _sdl_driver
+    _xdg = env.get("TRIMCRAFT_XDG_RUNTIME_DIR") \
+        or _config_value(paths, "TRIMCRAFT_XDG_RUNTIME_DIR") or ""
+    if _xdg:
+        plan.env["XDG_RUNTIME_DIR"] = _xdg
     if paths.weston_squashfs:
         plan.env["TRIMCRAFT_WESTON_MOUNT"] = str(paths.weston_mount)
     if backend:

@@ -111,7 +111,8 @@ class TestBootstrapPlan(unittest.TestCase):
             self.assertIn("loop,ro", mount_steps[0].argv)
             self.assertEqual(mount_steps[1].argv[:3],
                              ["mount", "--bind", str(home / "libs" / "libGL_core4es.so")])
-            self.assertEqual(plan.env["SDL_VIDEODRIVER"], "wayland")
+            self.assertNotIn("SDL_VIDEODRIVER", plan.env,
+                             )  # must not force wayland (crashes SDL3)
             self.assertEqual(plan.env["TRIMCRAFT_GRAPHICS_BACKEND"],
                              "crusty_glx_core4es")
             self.assertEqual(plan.warnings, [])
