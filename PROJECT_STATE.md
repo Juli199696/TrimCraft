@@ -78,6 +78,20 @@ wrapping it stays possible.
   a tiny `KEY=VALUE` parser). Confirm on device.
 - **UI**: none (by design). `trimcraft.sh` is the muOS entry script;
   it calls `launcher.run`, which mounts, launches the JVM, cleans up.
+  *(Superseded: SDL2 UI + auth landed in the same commit — see
+  `docs/UI.md` and `launcher/{ui,auth,controller,diagnostics}.py`.)*
+
+## Post-core additions (same commit a4d54b7 unless noted)
+
+- SDL2 handheld UI (8 screens, controller nav, device-code screen):
+  `docs/UI.md`. Headless self-test passes on host.
+- Microsoft auth module: legitimate device-code chain, client ID from
+  config only; **Azure app approval still pending** (`docs/AUTHENTICATION.md`).
+- Research: `docs/RESEARCH.md`, `GRAPHICS.md`, `NATIVE_MUOS.md`,
+  `COMPATIBILITY.md` (uncommitted when written).
+- **MC 26.4.1 graphics**: shader-cache fix verified (94 files, no
+  recompiles); loading screen reached; current blocker is kernel OOM
+  after font loading — `docs/GRAPHICS_2641.md`.
 
 ## Device reference stacks (never modify from here)
 
