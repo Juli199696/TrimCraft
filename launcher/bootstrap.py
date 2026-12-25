@@ -265,6 +265,17 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
                   f"echo 60 > /proc/sys/vm/swappiness 2>/dev/null; true"],
             cleanup_argv=[],
             description="enable swap file if inactive (non-fatal)"))
+    # SSH lifeline: during game load/thrash sshd must stay responsive
+    # and survive the OOM killer (it was connection-refused/starved
+    # during the 04:26 run). Best-effort, never fatal.
+    plan.mounts.insert(0, MountStep(
+        argv=["sh", "-c",
+              "for p in $(pgrep sshd 2>/dev/null); do "
+              "renice -n -15 -p $p >/dev/null 2>&1; "
+              "echo -900 > /proc/$p/oom_score_adj 2>/dev/null; "
+              "done; true"],
+        cleanup_argv=[],
+        description="prioritize sshd (nice -15, oom_score_adj -900)"))
     # Controller translation: gptokeyb2 polls Xwayland and self-waits,
     # so it can start before westonwrap (as in working .start scripts).
     gptk = _gptokeyb_prelaunch(paths)
