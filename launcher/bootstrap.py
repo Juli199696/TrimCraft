@@ -323,6 +323,16 @@ def _gptokeyb_prelaunch(paths: TrimCraftPaths) -> Optional[PreLaunch]:
     if mapping is None:
         return None
     env = {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/tmp/weston_runtime"}
+    # gptokeyb2 needs a GameController mapping to see the TrimUI pad
+    # ("Recorded 0 existing controllers" without it — SSH launches lack
+    # the frontend-provided env). Official muOS mapping (device-verified):
+    env.setdefault("SDL_GAMECONTROLLERCONFIG",
+                   "03000000000000000000000001000000,TRIMUI Smart Pro Controller,"
+                   "x:b2,a:b0,b:b1,y:b3,back:b8,guide:b10,start:b9,"
+                   "dpleft:h0.8,dpdown:h0.4,dpright:h0.2,dpup:h0.1,"
+                   "leftshoulder:b4,lefttrigger:b6,rightshoulder:b5,"
+                   "righttrigger:b7,leftx:a0,lefty:a1,rightx:a2,righty:a3,"
+                   "platform:Linux")
     if interpose is not None:
         env["LD_PRELOAD"] = str(interpose)
     return PreLaunch(
