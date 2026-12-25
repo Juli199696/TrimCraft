@@ -240,17 +240,241 @@ class PygameRenderer:
                 pass
 
 
+FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/opt/muos/share/emulator/mreader/resources/fonts/DejaVuSans.ttf",
+    "/opt/muos/share/emulator/mupen64plus/font.ttf",
+    "/opt/muos/share/emulator/ppsspp/Roboto-Condensed.ttf",
+)
+
+
+class Sdl2Renderer:
+    """ctypes SDL2+SDL2_ttf renderer -- the device path when pygame is
+    absent (muOS ships SDL2/TTF libs but no pygame). Same layout as
+    PygameRenderer, drawn directly with SDL_Render* calls."""
+
+    name = "sdl2-ctypes"
+
+    def __init__(self, width=LOGICAL_W, height=LOGICAL_H, fullscreen=True):
+        import ctypes
+        self._ct = ctypes
+        self.sdl = None
+        for libpath in ("/usr/lib/libSDL2.so", "libSDL2.so.0"):
+            try:
+                self.sdl = ctypes.CDLL(libpath)
+                break
+            except Exception:
+                continue
+        if self.sdl is None:
+            raise RuntimeError("libSDL2 not loadable")
+        self.ttf = ctypes.CDLL("/usr/lib/libSDL2_ttf.so")
+        sdl = self.sdl
+        sdl.SDL_Init.argtypes = [ctypes.c_uint32]
+        sdl.SDL_Init.restype = ctypes.c_int
+        # VIDEO|JOYSTICK|GAMECONTROLLER, degrading gracefully (dummy
+        # video driver has no joystick backend on some builds).
+        if sdl.SDL_Init(0x20 | 0x200 | 0x400) != 0:
+            sdl.SDL_ClearError()
+            if sdl.SDL_Init(0x20 | 0x200) != 0:
+                sdl.SDL_ClearError()
+                if sdl.SDL_Init(0x20) != 0:
+                    raise RuntimeError("SDL_Init failed")
+        sdl.SDL_CreateWindow.restype = ctypes.c_void_p
+        sdl.SDL_CreateWindow.argtypes = [ctypes.c_char_p, ctypes.c_int,
+                                         ctypes.c_int, ctypes.c_int,
+                                         ctypes.c_int, ctypes.c_uint32]
+        flags = 0x1000 if fullscreen else 0  # SDL_WINDOW_FULLSCREEN_DESKTOP
+        self.window = sdl.SDL_CreateWindow(b"TrimCraft", 0, 0, width, height, flags)
+        if not self.window:
+            raise RuntimeError("SDL_CreateWindow failed")
+        sdl.SDL_CreateRenderer.restype = ctypes.c_void_p
+        sdl.SDL_CreateRenderer.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                           ctypes.c_uint32]
+        self.renderer = sdl.SDL_CreateRenderer(self.window, -1, 0x2 | 0x1)
+        if not self.renderer:
+            self.renderer = sdl.SDL_CreateRenderer(self.window, -1, 0)
+        if not self.renderer:
+            raise RuntimeError("SDL_CreateRenderer failed")
+        self.ttf.TTF_Init()
+        self.ttf.TTF_OpenFont.restype = ctypes.c_void_p
+        self.ttf.TTF_OpenFont.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        self.ttf.TTF_RenderText_Blended.restype = ctypes.c_void_p
+        self.ttf.TTF_RenderText_Blended.argtypes = [ctypes.c_void_p,
+                                                    ctypes.c_char_p,
+                                                    _SDLColor]
+        sdl.SDL_CreateTextureFromSurface.restype = ctypes.c_void_p
+        sdl.SDL_CreateTextureFromSurface.argtypes = [ctypes.c_void_p,
+                                                     ctypes.c_void_p]
+        sdl.SDL_RenderCopy.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                       ctypes.c_void_p, ctypes.c_void_p]
+        font_path = next((p for p in FONT_CANDIDATES
+                          if os.path.isfile(p)), None)
+        if font_path is None and os.environ.get("TRIMCRAFT_FONT"):
+            font_path = os.environ["TRIMCRAFT_FONT"]
+        if font_path is None:
+            raise RuntimeError("no TTF font found on device")
+        self.font = self.ttf.TTF_OpenFont(font_path.encode(), 28)
+        self.big_font = self.ttf.TTF_OpenFont(font_path.encode(), 80)
+        self.small_font = self.ttf.TTF_OpenFont(font_path.encode(), 20)
+        # game controller (first available)
+        self.controller = None
+        sdl.SDL_GameControllerOpen.restype = ctypes.c_void_p
+        sdl.SDL_GameControllerOpen.argtypes = [ctypes.c_int]
+        sdl.SDL_NumJoysticks.restype = ctypes.c_int
+        for i in range(max(0, sdl.SDL_NumJoysticks())):
+            c = sdl.SDL_GameControllerOpen(i)
+            if c:
+                self.controller = c
+                break
+        self.closed = False
+        self.frames_drawn = 0
+        self._w, self._h = width, height
+
+    # -- helpers ---------------------------------------------------------
+    def _color(self, rgb):
+        return _SDLColor(rgb[0], rgb[1], rgb[2], 255)
+
+    def _rect(self, x, y, w, h):
+        return _SDLRect(int(x), int(y), int(w), int(h))
+
+    def _fill(self, rgb, rect=None):
+        sdl = self.sdl
+        sdl.SDL_SetRenderDrawColor(self.renderer, rgb[0], rgb[1], rgb[2], 255)
+        if rect is None:
+            sdl.SDL_RenderClear(self.renderer)
+        else:
+            sdl.SDL_RenderFillRect(self.renderer, ctypes.byref(rect))
+
+    def _text_size(self, font, text):
+        w = self._ct.c_int(0)
+        h = self._ct.c_int(0)
+        self.ttf.TTF_SizeUTF8(font, text.encode("utf-8", "replace"),
+                              ctypes.byref(w), ctypes.byref(h))
+        return w.value, h.value
+
+    def _text(self, font, text, rgb, x, y):
+        if not text:
+            return
+        sdl = self.sdl
+        surf = self.ttf.TTF_RenderText_Blended(
+            font, text.encode("utf-8", "replace"), self._color(rgb))
+        if not surf:
+            return
+        # surf pointer needs void_p argtypes for accessor calls
+        sdl.SDL_CreateTextureFromSurface.restype = ctypes.c_void_p
+        sdl.SDL_CreateTextureFromSurface.argtypes = [ctypes.c_void_p,
+                                                     ctypes.c_void_p]
+        tex = sdl.SDL_CreateTextureFromSurface(self.renderer, surf)
+        if tex:
+            w, h = self._text_size(font, text)
+            dst = self._rect(x, y, w, h)
+            sdl.SDL_RenderCopy(self.renderer, tex, None,
+                               ctypes.byref(dst))
+            sdl.SDL_DestroyTexture(tex)
+        sdl.SDL_FreeSurface(surf)
+
+    # -- frame -----------------------------------------------------------
+    def draw(self, frame: Frame) -> None:
+        self.frames_drawn += 1
+        win_w, win_h = self._w, self._h
+        scale, off_x, off_y = compute_scale(win_w, win_h)
+        # Simplification: window is created fullscreen at logical size on
+        # device (1280x720), so scale==1/off==0 in practice; letterbox
+        # offsets are applied as a translation for other sizes.
+        sdl = self.sdl
+        sdl.SDL_SetRenderDrawColor(self.renderer, 0, 0, 0, 255)
+        sdl.SDL_RenderClear(self.renderer)
+        self._fill(COLORS["bg"], self._rect(off_x, off_y,
+                                            LOGICAL_W * scale,
+                                            LOGICAL_H * scale))
+        x = 24
+        for i, tab in enumerate(frame.tabs):
+            col = COLORS["accent"] if i == frame.active_tab else COLORS["muted"]
+            self._text(self.font, tab, col, x, 14)
+            x += self._text_size(self.font, tab)[0] + 28
+        self._fill(COLORS["accent_dim"], self._rect(0, 52, LOGICAL_W, 2))
+        self._text(self.font, frame.title, COLORS["text"], 24, 68)
+        y = 120
+        if frame.big_text:
+            bw, _ = self._text_size(self.big_font, frame.big_text)
+            self._text(self.big_font, frame.big_text, COLORS["accent"],
+                       LOGICAL_W // 2 - bw // 2, y)
+            y += 110
+        for i, row in enumerate(frame.rows):
+            if i == frame.selected:
+                self._fill(COLORS["selected_bg"],
+                           self._rect(16, y - 4, LOGICAL_W - 32, 40))
+            self._text(self.font, row, COLORS["text"], 32, y)
+            y += 44
+        for q in frame.qr_lines:
+            self._text(self.small_font, q, (255, 255, 255), 32, y)
+            y += 24
+        for body in frame.body_lines:
+            self._text(self.font, body, COLORS["muted"], 32, y)
+            y += 36
+        if frame.progress is not None:
+            self._fill(COLORS["panel_alt"], self._rect(32, y, 480, 22))
+            pw = int(480 * max(0.0, min(1.0, frame.progress)))
+            if pw:
+                self._fill(COLORS["accent"], self._rect(32, y, pw, 22))
+            y += 32
+        self._text(self.small_font, frame.footer, COLORS["muted"],
+                   24, LOGICAL_H - 40)
+        if frame.status:
+            self._text(self.font, frame.status[:64], COLORS["warn"],
+                       24, LOGICAL_H - 76)
+        sdl.SDL_RenderPresent(self.renderer)
+
+    render = draw
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            sdl = self.sdl
+            for f in (getattr(self, "font", None), getattr(self, "big_font", None),
+                      getattr(self, "small_font", None)):
+                if f:
+                    self.ttf.TTF_CloseFont(f)
+            if getattr(self, "controller", None):
+                sdl.SDL_GameControllerClose(self.controller)
+            if getattr(self, "renderer", None):
+                sdl.SDL_DestroyRenderer(self.renderer)
+            if getattr(self, "window", None):
+                sdl.SDL_DestroyWindow(self.window)
+            self.ttf.TTF_Quit()
+            sdl.SDL_Quit()
+        except Exception:
+            pass
+
+
+import ctypes as _ctypes_mod
+
+
+class _SDLColor(_ctypes_mod.Structure):
+    _fields_ = [("r", _ctypes_mod.c_uint8), ("g", _ctypes_mod.c_uint8),
+                ("b", _ctypes_mod.c_uint8), ("a", _ctypes_mod.c_uint8)]
+
+
+class _SDLRect(_ctypes_mod.Structure):
+    _fields_ = [("x", _ctypes_mod.c_int), ("y", _ctypes_mod.c_int),
+                ("w", _ctypes_mod.c_int), ("h", _ctypes_mod.c_int)]
+
+
 def create_renderer(prefer_pygame: bool = True, fullscreen: bool = False):
-    """Pygame/SDL2 if importable (device), else headless text (host/tests)."""
+    """Pygame if importable, else ctypes SDL2 (device), else headless."""
     if prefer_pygame:
         try:
             import pygame  # noqa: F401
-        except Exception:
-            return HeadlessTextRenderer(), "pygame absent; headless text fallback"
-        try:
             return PygameRenderer(fullscreen=fullscreen), ""
-        except Exception as exc:  # no display etc. -> still usable headless
-            return HeadlessTextRenderer(), f"pygame init failed ({type(exc).__name__}); headless fallback"
+        except Exception:
+            pass
+        try:
+            return Sdl2Renderer(fullscreen=fullscreen or True), ""
+        except Exception as exc:
+            return HeadlessTextRenderer(), \
+                f"sdl2 init failed ({type(exc).__name__}); headless fallback"
     return HeadlessTextRenderer(), ""
 
 
@@ -796,6 +1020,80 @@ class TrimCraftApp:
         self.renderer.close()
         return 0
 
+    def run_sdl_loop(self, fps: int = 30) -> int:
+        """Device loop for Sdl2Renderer (ctypes): keyboard events via
+        SDL_PollEvent, gamepad via SDL_GameController polling + edge
+        detection, left stick via ControllerMapper.poll_stick."""
+        import ctypes
+        import struct as _struct
+        from .controller import InputEvent as _IE
+        renderer = self.renderer
+        sdl = renderer.sdl
+        sdl.SDL_PollEvent.argtypes = [ctypes.c_void_p]
+        sdl.SDL_PollEvent.restype = ctypes.c_int
+        sdl.SDL_GetTicks.restype = ctypes.c_uint32
+        sdl.SDL_Delay.argtypes = [ctypes.c_uint32]
+        sdl.SDL_GameControllerGetButton.argtypes = [ctypes.c_void_p,
+                                                    ctypes.c_int]
+        sdl.SDL_GameControllerGetButton.restype = ctypes.c_uint8
+        sdl.SDL_GameControllerGetAxis.argtypes = [ctypes.c_void_p,
+                                                  ctypes.c_int]
+        sdl.SDL_GameControllerGetAxis.restype = ctypes.c_int16
+        # scancode -> key name (SDL_SCANCODE_* values)
+        scan_names = {40: "return", 88: "kp_enter", 44: "space",
+                      41: "escape", 42: "backspace", 27: "x", 28: "y",
+                      43: "tab", 20: "q", 8: "e", 82: "up", 26: "w",
+                      81: "down", 22: "s", 80: "left", 4: "a",
+                      79: "right", 7: "d", 62: "f4"}
+        kb_by_name = {}
+        for action, names in self.mapper.mapping.get("keyboard", {}).items():
+            for n in names:
+                kb_by_name[n] = action
+        pad_by_idx = {}
+        for action, idx in self.mapper.mapping.get(
+                "gamepad_buttons", {}).items():
+            pad_by_idx[int(idx)] = action
+        prev_pad = {}
+        evbuf = ctypes.create_string_buffer(56)
+        frame_ms = max(1, 1000 // max(1, fps))
+        while not self.quit_requested:
+            # drain SDL events (keyboard fallback + quit)
+            got = True
+            while got:
+                got = sdl.SDL_PollEvent(ctypes.byref(evbuf))
+                if not got:
+                    break
+                etype = _struct.unpack_from("<I", evbuf.raw, 0)[0]
+                if etype == 256:  # SDL_QUIT
+                    self.request_quit()
+                elif etype == 768:  # SDL_KEYDOWN: scancode at offset 16
+                    scan = _struct.unpack_from("<i", evbuf.raw, 16)[0]
+                    name = scan_names.get(scan)
+                    action = kb_by_name.get(name) if name else None
+                    if action:
+                        self.handle_event(_IE(action, "keyboard"))
+            ctrl = getattr(renderer, "controller", None)
+            if ctrl:
+                for idx, action in pad_by_idx.items():
+                    pressed = bool(sdl.SDL_GameControllerGetButton(ctrl, idx))
+                    if pressed and not prev_pad.get(idx):
+                        self.handle_event(_IE(action, "gamepad"))
+                    prev_pad[idx] = pressed
+                stick_cfg = self.mapper.mapping.get("stick", {})
+                axes = stick_cfg.get("axes", {"x": 0, "y": 1})
+                ax = sdl.SDL_GameControllerGetAxis(
+                    ctrl, int(axes.get("x", 0))) / 32767.0
+                ay = sdl.SDL_GameControllerGetAxis(
+                    ctrl, int(axes.get("y", 1))) / 32767.0
+                for ev in self.mapper.poll_stick(ax, ay, sdl.SDL_GetTicks()):
+                    self.handle_event(ev)
+            self.tick()
+            if not self.quit_requested:
+                self.draw_once()
+            sdl.SDL_Delay(max(1, frame_ms - 2))
+        self.renderer.close()
+        return 0
+
 
 # --- headless selftest -----------------------------------------------------------
 def headless_selftest() -> int:
@@ -936,6 +1234,8 @@ def main(argv=None) -> int:
               "scripted tour, or on device with pygame/SDL2 for interactive use.",
               file=sys.stderr)
         return 0
+    if isinstance(renderer, Sdl2Renderer):
+        return app.run_sdl_loop()
     return app.run_pygame_loop()
 
 

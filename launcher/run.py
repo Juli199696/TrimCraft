@@ -92,6 +92,8 @@ def main(argv=None) -> int:
         return 0
     install_signal_handlers(boot)
     Path(cwd).mkdir(parents=True, exist_ok=True)
+    for sub in ("java", "jna", "lwjgl", "netty"):
+        (paths.home / "natives" / sub).mkdir(parents=True, exist_ok=True)
     return boot.launch(cmd_argv, cwd=cwd)
 
 
