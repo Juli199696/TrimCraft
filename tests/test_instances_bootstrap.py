@@ -145,7 +145,7 @@ class TestBootstrapPlan(unittest.TestCase):
             b.mount_all()
             b.cleanup()
             b.cleanup()  # idempotent
-            self.assertEqual(len(calls), 5)  # clear-step + 2 mounts + 2 unmounts
+            self.assertEqual(len(calls), 6)  # sshd-step + clear-step + 2 mounts + 2 unmounts
             # libGL bind unmounted before squashfs
             mount_calls = [c for c in calls if c[:1] == ["umount"]]
             self.assertIn("libGL.so", mount_calls[0][-1])
