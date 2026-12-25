@@ -281,6 +281,20 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
     gptk = _gptokeyb_prelaunch(paths)
     if gptk is not None:
         plan.pre_launch.append(gptk)
+    # Start+Select instant-quit watcher (evdev; guaranteed fallback
+    # to gptokeyb2's built-in kill switch). Only on the real device,
+    # where the TRIMUI controller node exists.
+    try:
+        _devs = Path("/proc/bus/input/devices").read_text(
+            encoding="utf-8", errors="replace")
+    except Exception:
+        _devs = ""
+    if "TRIMUI" in _devs:
+        import sys as _sys
+        plan.pre_launch.append(PreLaunch(
+            argv=[_sys.executable, "-m", "launcher.hotkeywatch"],
+            env={},
+            description="Start+Select quit watcher (evdev)"))
     return plan
 
 
