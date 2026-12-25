@@ -128,8 +128,10 @@ def jvm_profile(profile: str) -> JvmProfile:
         # frontend suspended + swap on. See docs/MEMORY_OPTIMIZATION.md.
         # NOTE: UseCompactObjectHeaders requires Java 25 — only use this
         # profile with modern (26.x) instances.
+        # Metaspace 128M was PROVEN too small: world load died with
+        # OutOfMemoryError: Metaspace defining Netty classes (04:04:55).
         return JvmProfile(heap_mb=448, min_heap_mb=256, extra=[
-            "-XX:MaxMetaspaceSize=128M",
+            "-XX:MaxMetaspaceSize=256M",
             "-XX:ReservedCodeCacheSize=64M",
             "-XX:+DisableExplicitGC",
             "-XX:+UseCompactObjectHeaders",

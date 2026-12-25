@@ -199,6 +199,18 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
             f"(or legacy fallback); weston libs unavailable")
     else:
         paths.weston_mount.mkdir(parents=True, exist_ok=True)
+        # Clear any stale mount from a previous launcher/westonwrap run
+        # (proven .start scripts do the same); never fails the plan.
+        # Bind target first (parent mount is busy while it exists).
+        _rel = BACKEND_LIBGL_TARGET.get(
+            backend or "", "lib_aarch64/graphics/core4es_glxpass/libGL.so")
+        plan.mounts.append(MountStep(
+            argv=["sh", "-c",
+                  f"umount {paths.weston_mount}/{_rel} 2>/dev/null; "
+                  f"umount {paths.weston_mount} 2>/dev/null; "
+                  f"umount -l {paths.weston_mount} 2>/dev/null; true"],
+            cleanup_argv=[],
+            description=f"clear stale weston mount {paths.weston_mount}"))
         plan.mounts.append(MountStep(
             argv=["mount", "-o", "loop,ro", str(squashfs), str(paths.weston_mount)],
             cleanup_argv=["umount", str(paths.weston_mount)],

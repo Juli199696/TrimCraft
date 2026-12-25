@@ -105,10 +105,11 @@ class TestBootstrapPlan(unittest.TestCase):
                      "TRIMCRAFT_WESTON_MOUNT": str(mount)}, candidates=[])
             plan = boot.build_bootstrap_plan(paths, backend="crusty_glx_core4es",
                                              env={})
-            self.assertEqual(len(plan.mounts), 2)
-            self.assertEqual(plan.mounts[0].argv[:2], ["mount", "-o"])
-            self.assertIn("loop,ro", plan.mounts[0].argv)
-            self.assertEqual(plan.mounts[1].argv[:3],
+            mount_steps = [m for m in plan.mounts if m.argv[:1] == ["mount"]]
+            self.assertEqual(len(mount_steps), 2)
+            self.assertEqual(mount_steps[0].argv[:2], ["mount", "-o"])
+            self.assertIn("loop,ro", mount_steps[0].argv)
+            self.assertEqual(mount_steps[1].argv[:3],
                              ["mount", "--bind", str(home / "libs" / "libGL_core4es.so")])
             self.assertEqual(plan.env["SDL_VIDEODRIVER"], "wayland")
             self.assertEqual(plan.env["TRIMCRAFT_GRAPHICS_BACKEND"],
@@ -143,10 +144,11 @@ class TestBootstrapPlan(unittest.TestCase):
             b.mount_all()
             b.cleanup()
             b.cleanup()  # idempotent
-            self.assertEqual(len(calls), 4)  # 2 mounts + 2 unmounts
+            self.assertEqual(len(calls), 5)  # clear-step + 2 mounts + 2 unmounts
             # libGL bind unmounted before squashfs
-            self.assertIn("libGL.so", calls[2][-1])
-            self.assertEqual(calls[3], ["umount", str(mount)])
+            mount_calls = [c for c in calls if c[:1] == ["umount"]]
+            self.assertIn("libGL.so", mount_calls[0][-1])
+            self.assertEqual(mount_calls[1], ["umount", str(mount)])
 
 
 if __name__ == "__main__":

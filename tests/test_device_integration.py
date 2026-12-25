@@ -16,7 +16,7 @@ class TestTrimuiProfile(unittest.TestCase):
         self.assertIn("-Xmx448M", args)
         self.assertIn("-Xms256M", args)
         self.assertIn("-XX:+UseSerialGC", args)
-        self.assertIn("-XX:MaxMetaspaceSize=128M", args)
+        self.assertIn("-XX:MaxMetaspaceSize=256M", args)
         self.assertIn("-Xss512k", args)
 
 
