@@ -147,6 +147,7 @@ def build_launch(home, instance_name: str, plat=None, *, preflight=False):
         plan.env["CRUSTY_FPS"] = "1"
     natives_dir = str(paths.home / "natives")
     if not ver.is_modern:
+        plan.env["TRIMCRAFT_LEGACY_DISPLAY"] = "1"
         # Legacy patched LWJGL2 natives: proven scripts point
         # java.library.path at versions/1.7.10/natives-linux-arm64 for
         # BOTH 1.7.10 and 1.12.2-Forge. Try base first, then shared.
@@ -186,15 +187,15 @@ def build_launch(home, instance_name: str, plat=None, *, preflight=False):
         _cds_args = [f"-XX:ArchiveClassesAtExit={_cds}"]
     else:
         _cds_args = []
-    # Diagnostic javaagent (glyph-upload PATCHLOG/suppress): Java 25
-    # bytecode ONLY — must never reach Java 8/17 launches (fatal
-    # UnsupportedClassVersionError). Gated on major>=25 + file present.
+    # Only the 26.4.1 RenderPearl layout has been checked for this patch.
     _agent_args = []
-    _agent_jar = paths.home / "patch" / "agent.jar"
-    if ver.id == "26.4.1" and major >= 25 and _agent_jar.is_file() and \
-            os.environ.get("TRIMCRAFT_AGENT") == "1" and \
-            os.environ.get("TRIMCRAFT_NO_AGENT") != "1":
-        _agent_args = [f"-javaagent:{_agent_jar}"]
+    upload_agent = paths.home / "patchagent" / "core4es-upload.jar"
+    if (ver.id == "26.4.1" and major == 25 and backend == "crusty_glx_core4es"
+            and os.environ.get("TRIMCRAFT_NO_AGENT") != "1"):
+        if upload_agent.is_file():
+            _agent_args = [f"-javaagent:{upload_agent}"]
+        else:
+            plan.warnings.append("Core4ES upload fix missing. Build patchagent/build.sh on the host.")
     _features = {"has_custom_resolution": True}
     _extra_game = []
     if inst.server and ver.is_modern and parse_version_tuple(ver.id) >= (1, 20):

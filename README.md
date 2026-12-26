@@ -88,3 +88,22 @@ and the compatibility matrix.
   this). You must own Minecraft Java Edition.
 - No credentials, tokens, or personal paths are stored in this repo.
 - Hardware rendering only: no llvmpipe/software GL for gameplay.
+
+### Device graphics and loading
+
+Copy the entire `patchagent/` and `scripts/` directories with the launcher.
+Keep `scripts/legacy/xrandr` executable. The Java 25 Core4ES launch for 26.4.1
+loads `patchagent/core4es-upload.jar` automatically. Run `patchagent/build.sh`
+with JDK 17+ and curl on a host to rebuild it. Set `TRIMCRAFT_NO_AGENT=1`
+to disable the upload workaround. The Java agent packs strided subimages
+into a reusable direct buffer before sending them to OpenGL.
+
+For Linux ARM64 LWJGL replacements, mirror each original Maven path under
+`cache/arm64-natives/`, including the original filename. Use the same
+LWJGL artifact and version as the target game. The launcher checks the
+native ELF architecture and keeps these files separate from Mojang downloads.
+Game files and device-specific native packages are provisioned locally.
+
+The animated bar indicates activity during JVM startup. It follows the new
+instance log and closes at resource loading or after three minutes.
+Set `TRIMCRAFT_SPLASH=0` to disable both launch screens.

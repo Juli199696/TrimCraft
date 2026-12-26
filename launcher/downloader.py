@@ -84,6 +84,17 @@ def library_dest(cache_root: Path, lib: Library,
     return cache_root / "libraries" / relative
 
 
+def native_override_path(cache: Path, lib: Library, classifier: str,
+                         plat: PlatformInfo) -> Optional[Path]:
+    """Use a locally provisioned LWJGL jar for the exact upstream coordinate."""
+    if (plat.os_name, plat.arch, lib.group, classifier) != (
+            "linux", "arm64", "org.lwjgl", "natives-linux"):
+        return None
+    relative = library_dest(cache, lib, classifier).relative_to(cache / "libraries")
+    override = cache / "arm64-natives" / relative
+    return override if override.is_file() else None
+
+
 def logging_download(version: Version, cache_root) -> Optional[DownloadItem]:
     config = version.client_logging.get("file") or {}
     if not config.get("url"):
@@ -100,8 +111,8 @@ def logging_download(version: Version, cache_root) -> Optional[DownloadItem]:
 def plan_downloads(version: Version, cache_root, plat: Optional[PlatformInfo] = None,
                    include_assets_index: bool = True,
                    asset_index_data: Optional[dict] = None) -> List[DownloadItem]:
-    """Build the download plan for a resolved version (no network, no writes
-    except pure path computation). Asset objects are only planned when
+    """Build the download plan for a resolved version without network or writes.
+    Asset objects are only planned when
     asset_index_data is supplied (the index itself is one small download)."""
     plat = plat or PlatformInfo.host()
     cache = Path(cache_root)
@@ -120,6 +131,10 @@ def plan_downloads(version: Version, cache_root, plat: Optional[PlatformInfo] = 
         for sel in native_sels:
             if not sel.is_native:
                 continue  # stripped x86 native on arm64: do not download
+            override = native_override_path(cache, lib, sel.classifier, plat)
+            if override is not None:
+                items.append(DownloadItem("", override, kind="native", label=lib.name))
+                continue
             if not sel.artifact or not sel.artifact.url:
                 continue
             dest = library_dest(cache, lib, sel.classifier)
@@ -231,6 +246,8 @@ class Downloader:
         """Returns True if downloaded, False if skipped as already-valid."""
         if file_is_valid(item.dest, item.sha1, item.size):
             return False
+        if not item.url:
+            raise RuntimeError(f"Local native jar missing or empty: {item.dest}")
         item.dest.parent.mkdir(parents=True, exist_ok=True)
         check_space(item.dest.parent, item.size)
         last_exc: Optional[Exception] = None

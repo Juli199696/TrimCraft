@@ -151,4 +151,6 @@ def check_native_jars(items, target: PlatformInfo) -> None:
         except zipfile.BadZipFile as exc:
             raise IncompleteInstallError(f"Damaged native jar {item.dest.name}. Repair it in Downloads.") from exc
         if not supported:
-            raise RuntimeError(f"{item.dest.name} has no Linux ARM64 build. Choose a compatible version.")
+            if not item.url:
+                raise RuntimeError(f"Local native jar {item.dest.name} has no ARM64 library.")
+            raise RuntimeError(f"{item.dest.name} needs a matching Linux ARM64 native jar.")

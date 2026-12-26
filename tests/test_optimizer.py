@@ -69,7 +69,7 @@ class TestApplyProfile(unittest.TestCase):
             kv = apply_profile(game, "maxfps", "26.4.1")
             self.assertEqual(kv["customKey"], "keepme")
             self.assertEqual(kv["fullscreen"], "true")
-            self.assertEqual(kv["renderDistance"], "4")
+            self.assertEqual(kv["renderDistance"], "2")
             self.assertEqual(kv["simulationDistance"], "5")
             self.assertEqual(kv["maxFps"], "30")
             self.assertEqual(kv["mipmapLevels"], "0")

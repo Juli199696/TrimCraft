@@ -1,0 +1,6 @@
+#!/bin/sh
+# LWJGL 2 invokes xrandr -q even on a single fixed-size Xwayland output.
+[ "$1" = "-q" ] || exit 1
+mode="${TRIMCRAFT_X_WIDTH:?}x${TRIMCRAFT_X_HEIGHT:?}"
+printf 'XWAYLAND0 connected primary %s+0+0 (normal left inverted right x axis y axis)\n' "$mode"
+printf '   %s  60.00*+\n' "$mode"

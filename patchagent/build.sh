@@ -1,16 +1,15 @@
 #!/bin/bash
-# Build the TrimCraft diagnostic/fix javaagent (agent.jar).
-# Requires a JDK 25 javac (Temurin/Adoptium) and ASM 9.8 (auto-downloaded).
+# Host build. Only ASM is packaged. Minecraft supplies LWJGL at runtime.
 set -euo pipefail
 cd "$(dirname "$0")"
-JAVAC="${JAVAC:-javac}"
-JAR="${JAR:-jar}"
-if [ ! -f asm.jar ]; then
-  curl -sL -o asm.jar https://repo1.maven.org/maven2/org/ow2/asm/asm/9.8/asm-9.8.jar
-fi
-rm -rf classes && mkdir classes
-"$JAVAC" -cp asm.jar -d classes PatchAgent.java PatchLog.java
-(cd classes && "$JAR" xf ../asm.jar)
-rm -f agent.jar
-"$JAR" --create --file agent.jar --manifest manifest.mf -C classes .
-echo "built agent.jar (deploy to \$TRIMCRAFT_HOME/patch/agent.jar)"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+repo=https://repo.maven.apache.org/maven2/org
+curl -fsSL "$repo/ow2/asm/asm/9.8/asm-9.8.jar" -o "$work/asm.jar"
+for module in lwjgl lwjgl-opengl; do
+    curl -fsSL "$repo/lwjgl/$module/3.3.6/$module-3.3.6.jar" -o "$work/$module.jar"
+done
+javac --release 17 -cp "$work/*" -d "$work/classes" PatchAgent.java TrimCraftUpload.java
+(cd "$work/classes" && jar xf "$work/asm.jar" org/objectweb/asm)
+cp ASM-LICENSE.txt "$work/classes/"
+jar --create --file core4es-upload.jar --manifest manifest.mf -C "$work/classes" .

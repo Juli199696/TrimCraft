@@ -17,14 +17,19 @@ def chord_triggered(pressed: set[int]) -> bool:
     return any(a in pressed and b in pressed for a, b in CHORD_PAIRS)
 
 
-def wait_for_game(process, controller_fd: int | None) -> int:
+def wait_for_game(process, controller_fd: int | None, startup=None) -> int:
     """Wait for JVM exit or terminate that JVM on MENU / Start+Select."""
-    if controller_fd is None:
-        return process.wait()
 
     pressed = set()
     chord_since = None
     while process.poll() is None:
+        if startup and startup.window:
+            startup.tick()
+        if controller_fd is None:
+            if not startup or not startup.window:
+                return process.wait()
+            time.sleep(0.1)
+            continue
         readable, _, _ = select.select([controller_fd], [], [], 0.1)
         if readable:
             try:
@@ -32,9 +37,11 @@ def wait_for_game(process, controller_fd: int | None) -> int:
             except BlockingIOError:
                 continue
             except OSError:
-                return process.wait()
+                controller_fd = None
+                continue
             if not data:
-                return process.wait()
+                controller_fd = None
+                continue
             for _, _, event_type, code, value in INPUT_EVENT.iter_unpack(data):
                 if event_type == 0 and code == 3:  # EV_SYN/SYN_DROPPED
                     pressed.clear()

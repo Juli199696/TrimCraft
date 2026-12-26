@@ -80,7 +80,7 @@ def profile_options(profile: str, version_id: str = "") -> OptimizeOptions:
     modern_low = version[0] >= 26 and profile == "balanced"
     preset = "maxfps" if profile == "trimui" or modern_low else profile
     opts = OptimizeOptions(**_PROFILE_TABLE[preset])
-    if (1, 7) <= version < (1, 13) and preset == "maxfps":
+    if preset == "maxfps" and ((1, 7) <= version < (1, 13) or version >= (26,)):
         opts.render_distance = 2
     validate_options(opts, version_id)
     return opts

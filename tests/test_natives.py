@@ -80,6 +80,33 @@ class TestElfAndExtract(unittest.TestCase):
         self.assertEqual(elf_machine(self._elf(62)), "x86_64")
         self.assertIsNone(elf_machine(b"not an elf file........"))
 
+    def test_local_lwjgl_override_used_by_both_arm64_install_and_launch(self):
+        from launcher.command import LaunchOptions, build_command
+        from launcher.downloader import Downloader, plan_downloads
+        from launcher.install import check_native_jars
+
+        ver = Version.from_dict({"id": "test", "libraries": [{
+            "name": "org.lwjgl:lwjgl-freetype:3.4.3-mojang:natives-linux",
+            "downloads": {"artifact": {"url": "https://example.invalid/x64.jar"}},
+        }]})
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            original, = plan_downloads(ver, cache, ARM64)
+            override = cache / "arm64-natives" / original.dest.relative_to(cache / "libraries")
+            override.parent.mkdir(parents=True)
+            with zipfile.ZipFile(override, "w") as jar:
+                jar.writestr("linux/arm64/org/lwjgl/freetype/libfreetype.so", self._elf(183))
+
+            items = plan_downloads(ver, cache, ARM64)
+            self.assertEqual(items[0].dest, override)
+            self.assertEqual(Downloader(cache).install(items).skipped, items)
+            check_native_jars(items, ARM64)
+            args = build_command(ver, LaunchOptions(cache_root=td), ARM64).argv
+            classpath = args[args.index("-cp") + 1]
+            self.assertIn(str(override), classpath)
+            self.assertNotIn(str(original.dest), classpath)
+            self.assertEqual(plan_downloads(ver, cache, X86), [original])
+
     def test_extract_strips_x86_so_on_arm64(self):
         with tempfile.TemporaryDirectory() as td:
             jar = Path(td) / "natives.jar"
