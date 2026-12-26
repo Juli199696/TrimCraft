@@ -583,7 +583,14 @@ class ListScreen:
     def context_action(self, app): self.status = f"{self.title}: X context -- (stub) no action."
     def options_action(self, app): self.status = f"{self.title}: Y options -- (stub) no action."
     def adjust(self, app, delta): pass
-    def back_action(self, app): app.request_quit()
+    def back_action(self, app):
+        # B never closes the app. It pops pushed screens; on a root tab
+        # it is a no-op with a hint. Closing TrimCraft is explicit:
+        # Home -> "Exit TrimCraft" + A, or the MENU/guide quit action.
+        if app.stack:
+            app.pop_screen()
+        else:
+            self.status = "B does nothing here -- select Exit TrimCraft and press A to close."
 
     def tick(self): pass
 
