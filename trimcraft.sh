@@ -1,6 +1,6 @@
 #!/bin/sh
 # TrimCraft -- native muOS entry script (copy/symlink into the muOS Apps
-# path). NO PortMaster: no control.txt sourcing, no harbourmaster,
+# path). Self-contained: no control.txt sourcing, no external package manager,
 # no PM_CAN_MOUNT/get_controls. Self-contained: detects its home itself.
 #
 # Layout picked up automatically:

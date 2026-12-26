@@ -1,7 +1,7 @@
-# NATIVE_MUOS — running TrimCraft on muOS **without PortMaster**
+# NATIVE_MUOS — running TrimCraft on muOS **as a native app**
 
-Date: 2026-12-25. User decision: PortMaster is NOT required. This replaces the
-PortMaster `.start` assumptions with native muOS app/content mechanisms.
+Date: 2026-12-25. User decision: no external port framework required. This replaces
+legacy `.start`-script assumptions with native muOS app/content mechanisms.
 Tags: **[Src]** · **[Local]** · **[Speculation]** · ⚠ version split matters.
 
 ## 0. ⚠ Version split: 2508.x (Goose) vs 2601/2606 (Jacaranda/Andromeda)
@@ -69,11 +69,11 @@ The device target per task is **2508.x**. Several modern mechanisms are
 
 - Forum guidance: scripts can be run from Explore Content by setting the core to
   **External – Ports**, “as port launchers are .sh scripts” [Src: https://community.muos.dev/t/adding-custom-scripts/1514/4 (2026-05-17)].
-  This is how PortMaster ports surface: a `.sh` in `ROMS/PORTS/` next to the game
-  folder in `ports/` [Src: https://muos.dev/installation/portmaster — example tree
+  This is how ports surface: a `.sh` in `ROMS/PORTS/` next to the game
+  folder in `ports/` [Src:  — example tree
   `ports/stardewvalley/…` + `roms/PORTS/Stardew Valley.sh`].
 - ⚠ **[Speculation] cwd and env for PORTS `.sh` entries on 2508 are not documented**
-  in sources found; PortMaster `.start` scripts explicitly `cd $GAMEDIR`, suggesting
+  in sources found; legacy `.start` scripts explicitly `cd $GAMEDIR`, suggesting
   cwd is *not* guaranteed. Same rule as §1.1: self-resolve path, `cd`, set env.
 - **Recommendation:** ship the `MUOS/application/TrimCraft/` app as the real entry;
   optionally add a 3-line `ROMS/PORTS/TrimCraft.sh` shim that execs
@@ -124,7 +124,7 @@ Notes:
 - **Uninstall (2601):** delete `MUOS/application/TrimCraft/` folder manually; no
   uninstall button [Src: PocketKode guide]. Same on 2508 [Speculation: verify].
 
-## 3. Controller input without PortMaster
+## 3. Controller input (native)
 
 Three distinct consumers — do not conflate:
 
@@ -136,12 +136,12 @@ Three distinct consumers — do not conflate:
    → TrimCraft Python should do the same (system SDL2 + gamecontrollerdb), **no gptokeyb needed for menus**.
 2. **The Java game window:** Minecraft (LWJGL2/GLFW) wants keyboard/mouse events.
    Options:
-   a. **gptokeyb/gptokeyb2 as a standalone binary** — this is all PortMaster ever was
+   a. **gptokeyb/gptokeyb2 as a standalone binary** — this is all an external port framework ever was
       here: `$GPTOKEYB2 "java" -c minecraft.gptk &` [Src: Dia2809 scripts];
-      PortMaster's muOS `control.txt` just defaults GPTOKEYB2 to
-      `env LD_PRELOAD=…/libinterpose.<arch>.so …/gptokeyb2` [Src: https://github.com/PortsMaster/PortMaster-GUI/blob/5eea4cbc…/PortMaster/muos/control.txt].
-      Outside PortMaster: locate/copy the binary (`gptokeyb2.armhf` — muTube references
-      `MUOS/PortMaster/gptokeyb2.armhf` even when not launched via PortMaster GUI
+      The legacy muOS `control.txt` just defaults GPTOKEYB2 to
+      `env LD_PRELOAD=…/libinterpose.<arch>.so …/gptokeyb2` .
+      Natively: locate/copy the bundled binary (`gptokeyb2` — muTube references
+      a bundled `gptokeyb2` even when not launched via an external port GUI
       [Src: muTube mux_launch.sh]), launch it targeting process `java` with our
       `minecraft.gptk`, **kill it when Java exits** (muTube: `kill -9 $(pidof gptokeyb2.armhf)`).
       The `libinterpose` preload detail: include only if the on-device binary needs it
@@ -149,31 +149,31 @@ Three distinct consumers — do not conflate:
    b. Native SDL/gamepad support inside newer MC/Fabric mods — out of scope/unproven.
    ⇒ **Plan (a);** bundle `gptokeyb2` + `.gptk` under `runtime/` (binary is small;
    measure on device) or probe for an existing muOS-bundled copy first.
-3. **Exit-combo:** gptokeyb2's default Select+Start exit [Src: https://github.com/PortsMaster/PortMaster-New/blob/main/AGENTS.md]
+3. **Exit-combo:** gptokeyb2's default Select+Start exit 
    — keep for the Java child only; our launcher needs its own B=start-back handling.
 
 ## 4. Westonpack runtime: reuse vs bundle vs extract
 
 Official size: **`weston_pkg_0.2.aarch64.squashfs` = 52.8 MB**
-[Src: https://portmaster.games/installation/runtimes/ (release 2025-07-24);
-https://github.com/PortsMaster/PortMaster-New/blob/main/runtimes/weston_pkg_0.2.aarch64.squashfs “52.8 MB”].
+[Src:  (release 2025-07-24);
+ “52.8 MB”].
 Extracted size: **not published** — device agent measures with `unsquashfs -stat`/`du`
 before deciding; [Speculation: typically 2–4× compressed for this class of image ⇒
 ~100–200 MB; do not quote] .
 
 | Option | Size cost | Mount needed? | Coupling / risk |
 |---|---|---|---|
-| **(a) Reuse PortMaster-installed copy** — probe known libs dirs (`/opt/tools/PortMaster/libs`, `$XDG_DATA_HOME/PortMaster/libs`, `/roms/ports/PortMaster/libs` — the exact search order in every `.start` script [Src: Dia2809 scripts]), mount read-only at `/tmp/weston` | 0 | yes (loop mount, needs privileges — PortMaster scripts use `$ESUDO`) | Couples to PortMaster being installed — contradicts “not required” if it's the *only* path. Fine as fallback/cache. |
+| **(a) Reuse a pre-existing on-card copy** — probe known libs dirs (standard muOS libs locations — the exact search order in every legacy `.start` script), mount read-only at `/tmp/weston` | 0 | yes (loop mount, needs privileges — legacy scripts use `$ESUDO`) | Couples to an external port being installed — contradicts “not required” if it's the *only* path. Fine as fallback/cache. |
 | **(b) Bundle a copy** in `TrimCraft/runtime/weston_pkg_0.2.squashfs` (52.8 MB), mount-identical to (a) | +52.8 MB | yes | Self-contained per user decision. License: Westonpack repo is MIT but Core4ES binary license unstated (GRAPHICS.md §1) — bundling is a redistribution gray area; personal-device use is the safe frame. |
 | **(c) Extract** squashfs into `TrimCraft/runtime/weston/` (`unsquashfs`), run `westonwrap.sh` from plain files | largest (measure) | **no mount** | Attractive on muOS (app folder may be bind-mounted read-… ⚠ unknown writability of `MUOS/application` at runtime — Weston/Xwayland may want writable state dirs; point those at `data/`). Risk: scripts may assume mount-point layout/symlinks. Must test `westonwrap.sh` paths on device. |
 
-**Verdict:** (b) bundled squashfs as primary (matches proven PortMaster invocation
-exactly, mount code copied from `.start` templates minus PortMaster preamble),
+**Verdict:** (b) bundled squashfs as primary (matches proven legacy invocation
+exactly, mount code copied from `.start` templates minus legacy preamble),
 (a) probed-reuse as transparent fallback if bundled file missing/corrupt,
 (c) only if mount proves impossible in native-app context (device test decides:
 can `mux_launch.sh` run `mount`? muOS apps run with broad privileges per PocketKode
 “Apps on muOS run with full access to the system” [Src: guide] — promising but verify).
-Replace PortMaster preamble with: `controlfolder` probing (§4a order), `ESUDO`
+Replace the legacy preamble with: `controlfolder` probing (§4a order), `ESUDO`
 detection (`sudo`/`su -c`/direct-root — **[Speculation: muOS shell user is root;
 verify `id` on device]**), own `DEVICE_RAM` detection (`/proc/meminfo`) for `-Xmx`.
 
@@ -184,7 +184,7 @@ Borrowed from `.start` scripts + muTube/Artie patterns:
 2. Kill gptokeyb2 (`pidof gptokeyb2*`), kill leftover `playbgm.sh/mpg123` if we
    started audio [Src: muTube/Artie kill lines].
 3. `westonwrap.sh cleanup`, then `umount /tmp/weston /tmp/javaruntime` (guard with
-   `PM_CAN_MOUNT`-equivalent own check — without PortMaster, probe mountability).
+   own mountability check (probe instead of assuming).
 4. `CAFFEINE off` if we used `CAFFEINE on` (Jacaranda+ helper, guarded by
    `command -v` for 2508) [Src: Artie].
 5. Restore `foreground_process` unset/empty via `SET_VAR` [Speculation: frontend

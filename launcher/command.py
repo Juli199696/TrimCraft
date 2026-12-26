@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import optimizer as _opt
-from .downloader import library_dest, logging_download
+from .downloader import library_dest, logging_download, native_override_path
 from .java_manager import major_for
 from .models import PlatformInfo, Version
 from .natives import preferred_libraries, select_native_artifacts
@@ -97,7 +97,8 @@ def _classpath(version: Version, cache: Path, plat: PlatformInfo) -> List[str]:
             # artifact) are extracted by the launcher instead — handled
             # above by the artifact check. See crash 04:09:19 regression.
             if select_native_artifacts(lib, plat):
-                paths.append(str(library_dest(cache, lib, lib.classifier)))
+                override = native_override_path(cache, lib, lib.classifier or "", plat)
+                paths.append(str(override or library_dest(cache, lib, lib.classifier)))
             continue
         paths.append(str(library_dest(cache, lib)))
     paths.append(str(client_jar))
@@ -200,7 +201,7 @@ def build_command(version: Version, options: Optional[LaunchOptions] = None,
         argv.append(f"-Djava.library.path={natives_dir}")
         argv.append("-DTrimCraft.natives=" + str(natives_dir))
         # Legacy (1.12.2-Forge / 1.7.10) JVM props from the proven
-        # PortMaster scripts; harmless for vanilla legacy too.
+        # legacy start scripts; harmless for vanilla legacy too.
         argv += [
             "-Dfile.encoding=UTF-8",
             "-Dsun.stdout.encoding=UTF-8",

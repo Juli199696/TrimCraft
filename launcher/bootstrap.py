@@ -1,14 +1,11 @@
-"""Native muOS bootstrap -- NO PortMaster dependency.
+"""Native muOS bootstrap -- fully self-contained.
 
 TrimCraft is a self-contained muOS application. Its entry script lives in
 the muOS Apps/Ports path and calls this module, which:
 
 1. detects its home directory itself ($TRIMCRAFT_HOME, else the internal
    ext4 payload dir /opt/trimcraft when present, else /mnt/mmc/TrimCraft),
-2. locates weston_pkg_0.2.squashfs (bundled copy in $TRIMCRAFT_HOME/libs/
-   first; an existing copy under /mnt/mmc/MUOS/PortMaster/libs/ is only a
-   *fallback search location* if already on the card -- never sourced,
-   no harbourmaster, no PM_CAN_MOUNT / get_controls),
+2. locates weston_pkg_0.2.squashfs (bundled copy in $TRIMCRAFT_HOME/libs/),
 3. loop-mounts the squashfs and bind-mounts the patched libGL.so for the
    selected graphics backend (crusty_glx_core4es for 26.4.1,
    crusty_glx_gl4es for 1.12.2) over the weston mount's libGL,
@@ -36,7 +33,6 @@ WESTON_SQUASHFS_NAME = "weston_pkg_0.2.squashfs"
 
 # muOS defaults (device). Internal ext4 is preferred for cache/payload.
 DEFAULT_HOME_CANDIDATES = ("/opt/trimcraft", "/mnt/mmc/TrimCraft")
-LEGACY_WESTON_FALLBACK = f"/mnt/mmc/MUOS/PortMaster/libs/{WESTON_SQUASHFS_NAME}"
 
 BACKEND_LIBGL = {
     "crusty_glx_core4es": "libGL_core4es.so",   # patched Core4ES libGL (26.4.1)
@@ -51,13 +47,11 @@ BACKEND_LIBGL_TARGET = {
 }
 
 # Controller translation (device-verified with working 1.12.2 port):
-# gptokeyb2 needs LD_PRELOAD=libinterpose.<arch>.so; binary/mapping are
-# searched in $TRIMCRAFT_HOME/libs + controls/ first, then the legacy
-# on-card PortMaster locations as read-only fallbacks.
+# gptokeyb2 needs LD_PRELOAD=libinterpose.<arch>.so; binary and
+# libinterpose are bundled in $TRIMCRAFT_HOME/libs/, the mapping in
+# controls/ (legacy on-card mapping only as a last-resort fallback).
 GPTK_BINARY_CANDIDATES = ("libs/gptokeyb2",)
-GPTK_LEGACY_BINARY = "/mnt/mmc/MUOS/PortMaster/gptokeyb2"
-GPTK_LEGACY_INTERPOSE = "/mnt/mmc/MUOS/PortMaster/libinterpose.aarch64.so"
-GPTK_LEGACY_MAPPING = "/mnt/mmc/ports/minecraftjava/minecraft.gptk"
+GPTK_FALLBACK_MAPPING = "/mnt/mmc/ports/minecraftjava/minecraft.gptk"
 MUSWAP_PATH = "/opt/muswap"
 
 # env vars honoured (env > config > default)
@@ -153,12 +147,10 @@ class TrimCraftPaths:
         return None
 
 
-def find_weston_squashfs(paths: TrimCraftPaths,
-                         legacy_fallback: str = LEGACY_WESTON_FALLBACK) -> Optional[Path]:
-    """Bundled copy first, legacy on-card copy only as a search fallback."""
+def find_weston_squashfs(paths: TrimCraftPaths) -> Optional[Path]:
+    """Bundled copy under <home>/libs/ (or <home>/ itself)."""
     for cand in (paths.libs / WESTON_SQUASHFS_NAME,
-                 paths.home / WESTON_SQUASHFS_NAME,
-                 Path(legacy_fallback)):
+                 paths.home / WESTON_SQUASHFS_NAME):
         if cand.is_file():
             return cand
     return None
@@ -197,8 +189,8 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
     squashfs = paths.weston_squashfs or find_weston_squashfs(paths)
     if not squashfs or not squashfs.is_file():
         plan.warnings.append(
-            f"{WESTON_SQUASHFS_NAME} not found under {paths.libs} "
-            f"(or legacy fallback); weston libs unavailable")
+            f"{WESTON_SQUASHFS_NAME} not found under {paths.libs}; "
+            f"weston libs unavailable")
     else:
         # Clear any stale mount from a previous launcher/westonwrap run
         # (proven .start scripts do the same); never fails the plan.
@@ -290,22 +282,20 @@ def _gptokeyb_prelaunch(paths: TrimCraftPaths) -> Optional[PreLaunch]:
     from .controller import TRIMUI_SDL_MAPPING
 
     binary = None
-    for cand in (paths.home / "libs" / "gptokeyb2",
-                 Path(GPTK_LEGACY_BINARY)):
+    for cand in (paths.home / "libs" / "gptokeyb2",):
         if cand.is_file():
             binary = cand
             break
     if binary is None:
         return None
     interpose = None
-    for cand in (binary.parent / "libinterpose.aarch64.so",
-                 Path(GPTK_LEGACY_INTERPOSE)):
+    for cand in (binary.parent / "libinterpose.aarch64.so",):
         if cand.is_file():
             interpose = cand
             break
     mapping = None
     for cand in (paths.home / "controls" / "minecraft.gptk",
-                 Path(GPTK_LEGACY_MAPPING)):
+                 Path(GPTK_FALLBACK_MAPPING)):
         if cand.is_file():
             mapping = cand
             break

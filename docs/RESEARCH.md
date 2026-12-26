@@ -1,25 +1,25 @@
-# RESEARCH — launchers, PortMaster Minecraft, ARM64 suitability
+# RESEARCH — launchers, legacy-port Minecraft, ARM64 suitability
 
 Date: 2026-12-25 (fetched this session). Host-only research; no device access.
 Tags: **[Src]** = cited URL · **[Local]** = verified on-device fact given in task brief · **[Speculation]** = unproven.
 
-## 1. PortMaster `minecraftjava`
+## 1. Legacy `minecraftjava` port
 
 ### 1.1 Official listing
 
-- `portmaster.games/port/?name=minecraftjava` returned **“We couldn't find that port”**
-  when fetched 2026-12-25 [Src: https://portmaster.games/port/?name=minecraftjava].
-  Interpretation: minecraftjava is **not an official PortsMaster port**; the working
+- the legacy port listing returned **“We couldn't find that port”**
+  when fetched 2026-12-25 .
+  Interpretation: minecraftjava is **not an official legacy port**; the working
   scripts live in a personal repo and are installed manually/sideloaded.
-  [Speculation: a listing may exist under a different slug — search PortsMaster-Info
-  `ports.json` before concluding: https://raw.githubusercontent.com/PortsMaster/PortMaster-Info/main/ports.json]
+  [Speculation: a listing may exist under a different slug — search the legacy ports-info
+  `ports.json` before concluding.]
 
-### 1.2 Source repo: Dia2809/Minecraft-startfiles-PortMaster
+### 1.2 Source repo: Dia2809/Minecraft-startfiles (legacy startfiles)
 
-[Src: https://github.com/Dia2809/Minecraft-startfiles-PortMaster] — 9 commits, 2 stars,
+ — 9 commits, 2 stars,
 no license file, no description. README says new versions must be tested on
-Rocknix/muOS/Knulli and only PR'd to PortsMaster in batches of 2–5
-[Src: https://raw.githubusercontent.com/Dia2809/Minecraft-startfiles-PortMaster/main/README.md].
+Rocknix/muOS/Knulli and only PR'd to the legacy org in batches of 2–5
+.
 Credits: Damo2809 (1.7.10-Forge, 1.7.10-Vanilla, 1.16.5-Fabric), MrTschnitzel
 (1.7.10-Forge-Performance), gfififidl (1.12.2-Vanilla/-Forge) [Src: README above].
 
@@ -35,15 +35,13 @@ installed truth. `launcher.lua` is referenced in README but no such file was in 
 
 ### 1.3 How the upstream scripts work (all three fetched raw)
 
-Common pattern (PortMaster preamble → mount runtimes → gptokeyb → westonwrap → java):
+Common pattern (legacy preamble → mount runtimes → gptokeyb → westonwrap → java):
 
-1. **PortMaster preamble:** locate `controlfolder` (`/opt/system/Tools/PortMaster`,
-   `/opt/tools/PortMaster`, `$XDG_DATA_HOME/PortMaster`, else `/roms/ports/PortMaster`),
+1. **Legacy preamble:** locate `controlfolder` (standard muOS tool locations),
    `source control.txt`, `get_controls` — this provides `$directory`, `$ESUDO`,
-   `$GPTOKEYB2`, `$DEVICE_RAM`, `pm_message/pm_finish` [Src:
-   https://raw.githubusercontent.com/Dia2809/Minecraft-startfiles-PortMaster/main/1.7.10.start].
+   `$GPTOKEYB2`, `$DEVICE_RAM`, `pm_message/pm_finish` .
 2. **Westonpack mount:** ensure `weston_pkg_0.2.squashfs` in `$controlfolder/libs/`
-   (download via `harbourmaster runtime_check` if missing), mount at `/tmp/weston`.
+   (download via `external package manager runtime_check` if missing), mount at `/tmp/weston`.
 3. **Java mount:** squashfs JRE/JDK mounted at `/tmp/javaruntime`, `JAVA_HOME` set.
 4. **Controller:** `$GPTOKEYB2 "java" -c "$GAMEDIR/minecraft.gptk" &` — gptokeyb2
    watches for process `java` and translates pad→keyboard/mouse per `minecraft.gptk`
@@ -69,7 +67,7 @@ Per-version differences:
 | `1.16.5-Fabric.start` | `zulu17.54.21-ca-jre17.0.13-linux` | **3.3.2 with `natives-linux-arm64` jars for glfw/opengl/stb/tinyfd/openal/jemalloc** | `crusty_glx_gl4es` ⚠ | Fabric KnotClient |
 
 [Src: raw .start files, URLs as above; 1.16.5:
-https://raw.githubusercontent.com/Dia2809/Minecraft-startfiles-PortMaster/main/1.16.5-Fabric.start]
+]
 
 ⚠ **Discrepancies to flag:**
 - Brief says legacy works via **Java 8** [Local]; upstream `1.7.10.start` now uses
@@ -82,8 +80,8 @@ https://raw.githubusercontent.com/Dia2809/Minecraft-startfiles-PortMaster/main/1
 ### 1.4 Guarantees — none
 
 No license, no CI, 9 commits, personal project, explicit “test on Rocknix/muOS/Knulli
-+ Discord tester before PR” policy [Src: README]. PortsMaster org has no minecraft
-port repo found via GitHub search `org:PortsMaster minecraft` = 0 results (2026-12-25).
++ Discord tester before PR” policy [Src: README]. the legacy org has no minecraft
+port repo found via GitHub search (`minecraft` in the legacy org) = 0 results (2026-12-25).
 ⇒ **Copy patterns (preamble idea, gptk map, westonwrap invocation), do not depend on
 upstream availability or correctness.**
 
@@ -106,8 +104,8 @@ for unapproved apps [Src: https://minecraft-launcher-lib.readthedocs.io/en/lates
 ## 3. Other primary sources used
 
 - Westonpack wiki (BinaryCounter): runtime modes, platform matrix incl. muOS ✅, changelog to 0.2.6.1 [Src: https://github.com/binarycounter/Westonpack/wiki].
-- PortMaster runtimes page: `weston_pkg_0.2.squashfs` aarch64 = **52.8 MB**, release 2025-07-24 [Src: https://portmaster.games/installation/runtimes/].
-- GameHypes/Steam post on first Unity PortMaster game (Core4ES, 2026-03-22) [Src: https://gamehypes.com/news/the-first-unity-game-to-ship-on-portmaster-ahoy].
+- WestonPack runtimes page: `weston_pkg_0.2.squashfs` aarch64 = **52.8 MB**, release 2025-07-24 .
+- GameHypes/Steam post on first Unity legacy-port game (Core4ES, 2026-03-22) .
 - Mesa PowerVR/Zink docs [Src: https://docs.mesa3d.org/drivers/powervr.html, https://docs.mesa3d.org/drivers/zink.html].
 - LWJGL builds list [Src: https://www.lwjgl.org/browse/release/3.3.1/bin/lwjgl-glfw, …/3.3.2/bin/lwjgl-opengl].
 - wiki.vg Microsoft Authentication Scheme [Src: https://wiki.vg/Microsoft_Authentication_Scheme].

@@ -85,7 +85,7 @@ def find_java_runtimes(candidate_dirs=None, java_home=None) -> list[dict]:
                     found.append({"path": exe, "version": _java_version(exe)})
             if len(found) >= 8:  # cap probe time on device
                 return found
-    # Squashfs PortMaster runtimes (names only; not directly executable here)
+    # Squashfs Java runtimes (names only; not directly executable here)
     return found
 
 
@@ -115,9 +115,9 @@ def collect(out_path: str = "diagnostics.txt", *, log_paths=None,
     if javas:
         lines += [f"  - {redact_text(j['version'])}  ({j['path']})" for j in javas]
     else:
-        lines.append("  - (none found in standard locations; PortMaster "
+        lines.append("  - (none found in standard locations; bundled "
                      "squashfs runtimes zulu8/zulu17 are mounted by the "
-                     "launcher script at play time, see runtimes.txt)")
+                     "launcher at play time, see runtimes.txt)")
 
     lines += ["", "Recent log tail (redacted):"]
     candidates = list(log_paths or []) + [

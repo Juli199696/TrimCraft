@@ -29,7 +29,7 @@ class TestInstances(unittest.TestCase):
 
 
 class TestBootstrapDetection(unittest.TestCase):
-    """Native muOS app: no PortMaster sourcing anywhere."""
+    """Native muOS app: fully self-contained, no external sourcing."""
     def test_env_home_wins(self):
         self.assertEqual(boot.detect_home({"TRIMCRAFT_HOME": "/opt/trimcraft"}),
                          Path("/opt/trimcraft"))
@@ -65,18 +65,17 @@ class TestBootstrapDetection(unittest.TestCase):
                      "TRIMCRAFT_CACHE": "/opt/trimcraft/cache"}, candidates=[])
             self.assertEqual(paths2.cache, Path("/opt/trimcraft/cache"))
 
-    def test_legacy_weston_only_as_fallback_search(self):
+    def test_weston_found_only_when_bundled(self):
         with tempfile.TemporaryDirectory() as td:
             home = Path(td) / "home"
             (home / "libs").mkdir(parents=True)
-            legacy = Path(td) / "legacy" / boot.WESTON_SQUASHFS_NAME
-            legacy.parent.mkdir(parents=True)
-            legacy.write_bytes(b"legacy")
             paths = boot.TrimCraftPaths.resolve(
                 env={"TRIMCRAFT_HOME": str(home)}, candidates=[])
-            # no bundled copy -> legacy path found via explicit fallback arg
-            found = boot.find_weston_squashfs(paths, legacy_fallback=str(legacy))
-            self.assertEqual(found, legacy)
+            # no bundled copy -> not found (self-contained: no external fallback)
+            self.assertIsNone(boot.find_weston_squashfs(paths))
+            bundled = home / "libs" / boot.WESTON_SQUASHFS_NAME
+            bundled.write_bytes(b"bundled")
+            self.assertEqual(boot.find_weston_squashfs(paths), bundled)
 
     def test_config_file_parsed(self):
         with tempfile.TemporaryDirectory() as td:

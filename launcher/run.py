@@ -1,6 +1,6 @@
 """Device entry point: bootstrap mounts/env + JVM launch for an instance.
 
-Invoked by the muOS entry script (trimcraft.sh) -- no PortMaster.
+Invoked by the muOS entry script (trimcraft.sh) -- self-contained.
 Example (on device, TRIMCRAFT_HOME=/opt/trimcraft or /mnt/mmc/TrimCraft):
 
     python3 -m launcher.run --instance mc112

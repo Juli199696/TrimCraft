@@ -12,7 +12,7 @@ desktop GL, no Vulkan ICD with xcb/xlib surface extensions **[Local]**.
 | # | Backend | What it gives MC | Verdict for TrimUI |
 |---|---|---|---|
 | A | **Legacy GL4ES** (`crusty_glx_gl4es`, Westonpack) | GL 2.1 via GL4ES→GLES2 | ✅ **Proven** for 1.7.10/1.12.2 **[Local]**. Ceiling: GL2.1 — cannot serve 1.13+ core-profile games. |
-| B | **Transitional LWJGL3** (1.13–1.16.5 era, GL 3.2 core) via GL4ES or crusty_x11egl | GL3.2 core needed from 1.17; 1.13–1.16.5 use GL2.1-ish fixed-ish pipeline on LWJGL3/GLFW | ⚠ **Plausible, unproven on device.** LWJGL3 arm64 natives exist upstream (below); upstream PortMaster 1.16.5-Fabric script targets GL4ES, implying author believed it works [Src: Dia2809 repo]. GL4ES reports GL2.1, so any GL3.2-core call in 1.16.5 must be unused/stubbed. Test on device before promising. |
+| B | **Transitional LWJGL3** (1.13–1.16.5 era, GL 3.2 core) via GL4ES or crusty_x11egl | GL3.2 core needed from 1.17; 1.13–1.16.5 use GL2.1-ish fixed-ish pipeline on LWJGL3/GLFW | ⚠ **Plausible, unproven on device.** LWJGL3 arm64 natives exist upstream (below); upstream legacy port 1.16.5-Fabric script targets GL4ES, implying author believed it works [Src: Dia2809 repo]. GL4ES reports GL2.1, so any GL3.2-core call in 1.16.5 must be unused/stubbed. Test on device before promising. |
 | C | **Core4ES** (BinaryCounter, in Westonpack squashfs) | Desktop GL 3.3 core → GLES 3.2 via glslang+SPIRV-Cross shader rewrite | ⚠ **Only path that reached MC 26.4.1's GL backend [Local], but closed-source, buggy (below).** Keep as experimental track, not a guaranteed foundation. |
 | D | **MobileGlues** (MobileGL-Dev) | Desktop GL → host GLES 3.x (best 3.2), shader GLSL→ESSL via glslang+SPIRV-Cross, DSA/multidraw wrappers | 🔍 **Most promising alternative to C; glibc/Linux build is real but untested on PowerVR.** See §2. |
 | E | **Mesa Zink / VirGL / llvmpipe** | Zink: GL-on-Vulkan; VirGL: virtual GL2.1; llvmpipe: software GL4.5 | ❌ **No usable path on stock muOS.** GE8300 is in Mesa's *unsupported* list (below). llvmpipe/VirGL via Westonpack Mesapack = software, “very slow” per Westonpack wiki [Src: Westonpack wiki] — at best a debugging reference, not playable. $(E)$ |
@@ -43,18 +43,18 @@ desktop GL, no Vulkan ICD with xcb/xlib surface extensions **[Local]**.
   Steam post describes Core4ES as BinaryCounter's in-development GL-core→GLES layer,
   after “night of debugging, compiling and testing” got Unity6 URP hardware-rendered;
   the shipped product then moved to a newer native framework [Src:
-  https://gamehypes.com/news/the-first-unity-game-to-ship-on-portmaster-ahoy (2026-03-22)].
+   (2026-03-22)].
 - **Shipped version [Local]:** `weston_pkg_0.2.squashfs` (Apr 2025 build) contains
   libGL reporting `0.4 built 2025-04-10`. Official runtime download is still
-  `weston_pkg_0.2` 52.8 MB, release dated 2025-07-24 [Src: https://portmaster.games/installation/runtimes/]
+  `weston_pkg_0.2` 52.8 MB, release dated 2025-07-24 
   — **no newer Westonpack runtime with announced shader-link fixes was found** as of
   2026-12-25; repo pushed_at 2025-11-17 but tree unchanged (wiki-only edits).
   [Speculation: a Discord-only newer squashfs may exist — ask BinaryCounter on
-   PortMaster Discord; do not assume.]
+   legacy-port community channels; do not assume.]
 - **License of the shipped squashfs:** Westonpack repo MIT [Src: GitHub API], but
   Core4ES binary's license is unstated in any public source found. Bundling a *copy*
   of `weston_pkg_0.2.squashfs` is therefore legally murkier than borrowing the
-  PortMaster-installed copy on-device (see NATIVE_MUOS.md §4).
+  pre-existing on-card copy on-device (see NATIVE_MUOS.md §4).
 
 ### Known Core4ES limits [Local — from 26.4.1 bring-up]
 
@@ -132,7 +132,7 @@ desktop GL, no Vulkan ICD with xcb/xlib surface extensions **[Local]**.
   https://www.lwjgl.org/browse/release/3.3.2/bin/lwjgl-opengl]. Earlier (≤3.2.2, used by
   1.13–1.16) lacked arm64 natives upstream; community `piston-meta-arm64` provides
   backported 3.1.6/3.2.1/3.2.2 + spoofed 3.1.2 for 1.13 pre-releases
-  [Src: https://github.com/theofficialgman/piston-meta-arm64]. The PortMaster
+  [Src: https://github.com/theofficialgman/piston-meta-arm64]. The legacy port
   1.16.5-Fabric script simply puts `*-natives-linux-arm64.jar` (3.3.2) on the classpath
   [Src: Dia2809 raw script] — proof the jars exist, not that the game runs on GE8300.
 - **GL requirements by era** [Src: PCGamingWiki MC:Java — “2.1 up to 1.16.5; 3.2 from 1.17 to

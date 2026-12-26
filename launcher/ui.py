@@ -1,7 +1,7 @@
 """TrimCraft HANDHELD UI prototype -- screen framework (1280x720 handheld).
 
 Design constraints driving this file:
-  * Target: TrimUI Smart Pro, 1280x720, muOS + PortMaster, SDL2 via the
+  * Target: TrimUI Smart Pro, 1280x720, native muOS app, SDL2 via the
     device's 'mali' SDL2 build (/usr/lib64/libSDL2.so), Python at /opt/python.
   * RAM is 1 GB total: THE UI MUST EXIT FULLY BEFORE MINECRAFT STARTS.
     "Play" therefore closes the renderer, quits SDL, and *execs* the game

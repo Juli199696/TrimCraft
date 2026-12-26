@@ -1,5 +1,5 @@
 #!/bin/bash
-# TrimCraft -- native muOS app entry point (NO PortMaster).
+# TrimCraft -- native muOS app entry point (self-contained).
 #
 # Install layout (see docs/UI.md):
 #   copy trimcraft/        -> /mnt/mmc/TrimCraft/          (TRIMCRAFT_HOME)

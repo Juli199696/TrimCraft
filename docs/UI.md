@@ -3,7 +3,7 @@
 The launcher targets the TrimUI Smart Pro running muOS. It uses
 pygame when available and can run directly against SDL2 and SDL2_ttf.
 
-## Install layout (native muOS app — no PortMaster)
+## Install layout (native muOS app — self-contained)
 
 ```
 copy  trimcraft/          ->  /mnt/mmc/TrimCraft/            (TRIMCRAFT_HOME)
@@ -81,7 +81,7 @@ Start+Select returns to TrimCraft.
    Select+D-pad Left.
 
 These bindings use `controls/minecraft.gptk` and gptokeyb2's text input
-engine. See the [gptokeyb2 state and text input documentation](https://github.com/PortsMaster/gptokeyb2/blob/master/ADVANCED_USAGE.md).
+engine. See the [gptokeyb2 state and text input documentation]().
 
 ## Controller troubleshooting
 

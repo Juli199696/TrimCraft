@@ -118,7 +118,7 @@ Any on-device key is extractable by whoever holds the card ⇒ encryption-at-res
 
 ## 5. Offline mode (ships regardless of approval)
 
-- Legacy PortMaster scripts launch with `--username PM --accessToken 0 --userType msa`
+- Legacy start scripts launch with `--username PM --accessToken 0 --userType msa`
   **[Local/Src: Dia2809 .start files]**. minecraft-launcher-lib has the equivalent
   `generate_test_options()` with explicit warning: test-only, publishing a buy-bypass is illegal
   [Src: https://minecraft-launcher-lib.readthedocs.io/en/stable/ (docs home)].

@@ -1,7 +1,7 @@
 # TrimCraft — project state
 
 Native Minecraft Java launcher core for TrimUI Smart Pro (ARM64, 1 GB
-RAM, muOS). **Native muOS app — PortMaster dependency dropped entirely**
+RAM, muOS). **Native muOS app — fully self-contained**
 (see AGENTS.md). Host-only core so far: no UI, no device launches.
 
 ## Design decision: own thin layer, not minecraft-launcher-lib
@@ -21,7 +21,7 @@ host-grade Python/desktop environment. TrimCraft needs, specifically:
 - graphics-backend injection (crusty_glx_core4es bind-mounted patched
   libGL for 26.4.1; crusty_glx_gl4es for 1.12.2),
 - native muOS bootstrap (own home detection, weston squashfs mount,
-  SDL env, cleanup) with no PortMaster/harbourmaster involvement,
+  SDL env, cleanup) with no external package-manager involvement,
 - gameDir on internal storage, offline-username fallback.
 
 None of that maps cleanly onto the library's MS-login/host assumptions,
@@ -96,5 +96,5 @@ wrapping it stays possible.
 ## Device reference stacks (never modify from here)
 
 - `/opt/minecraft26` — MC 26.4.1, Java 25 (working).
-- Original PortMaster port — 1.7.10/1.12.2 Forge, Java 8 (working).
-  Legacy reference only; TrimCraft does not depend on PortMaster.
+- Original legacy port — 1.7.10/1.12.2 Forge, Java 8 (working).
+  Legacy reference only; TrimCraft does not use it at runtime.

@@ -1,8 +1,7 @@
 # TrimCraft
 
 Native Minecraft Java launcher for the **TrimUI Smart Pro** (Allwinner
-A133P, PowerVR GE8300, 1 GB RAM) running **muOS** — no PortMaster
-dependency.
+A133P, PowerVR GE8300, 1 GB RAM) running **muOS** — fully self-contained.
 
 TrimCraft is a self-contained muOS application: a controller-first
 SDL2 UI, a stdlib-only Python launcher core (official version

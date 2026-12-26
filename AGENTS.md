@@ -1,11 +1,10 @@
 # TrimCraft — agent notes
 
 TrimCraft is a **native muOS application** for the TrimUI Smart Pro
-(ARM64, 1 GB RAM). It is self-contained: no PortMaster dependency
-(no `control.txt` sourcing, no harbourmaster, no `PM_CAN_MOUNT` /
-`get_controls`). PortMaster appears only as an *optional legacy fallback
-search path* for an already-on-card `weston_pkg_0.2.squashfs`
-(`/mnt/mmc/MUOS/PortMaster/libs/`); TrimCraft bundles its own copy first.
+(ARM64, 1 GB RAM). It is fully self-contained (no `control.txt` sourcing, no external
+package manager, no external control/mount helpers). TrimCraft bundles
+its own copies of `weston_pkg_0.2.squashfs`, gptokeyb2/libinterpose and
+the Java 8 squashfs under `libs/`.
 
 ## Device layout (all configurable)
 
@@ -49,7 +48,7 @@ execution takes an injectable runner.
   `OfflinePlayer:<name>` MD5 UUID) is the default. Real Microsoft/MSA
   login is a UI-layer blocker, not core.
 - Existing device stacks are reference only, **never modify**:
-  `/opt/minecraft26` (MC 26.4.1, Java 25) and the original PortMaster
+  `/opt/minecraft26` (MC 26.4.1, Java 25) and the original legacy
   port (1.7.10/1.12.2 Forge, Java 8). This repo is host-side code.
 
 ## Modules (launcher/)

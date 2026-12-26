@@ -30,7 +30,7 @@ JAVA8_SQUASHFS = "zulu8.86.0.25-ca-jdk8.0.452-linux.squashfs"
 
 
 def find_java8_squashfs(libs: Path) -> Optional[Path]:
-    for directory in (libs, Path("/mnt/mmc/MUOS/PortMaster/libs")):
+    for directory in (libs,):
         candidate = directory / JAVA8_SQUASHFS
         if candidate.is_file():
             return candidate
