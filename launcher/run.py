@@ -124,12 +124,16 @@ def build_launch(home, instance_name: str, plat=None):
         plan.env["CRUSTY_FPS"] = "1"
     natives_dir = str(paths.home / "natives")
     if not ver.is_modern:
-        # Legacy patched LWJGL2 natives live in the 1.7.10 version dir
-        # (proven .start scripts point java.library.path there).
+        # Legacy patched LWJGL2 natives: proven scripts point
+        # java.library.path at versions/1.7.10/natives-linux-arm64 for
+        # BOTH 1.7.10 and 1.12.2-Forge. Try base first, then shared.
         _base = inst.mc_version.replace("-Forge", "")
-        _cand = paths.cache / "versions" / _base / "natives-linux-arm64"
-        if _cand.is_dir():
-            natives_dir = str(_cand)
+        for _cand in (paths.cache / "versions" / _base / "natives-linux-arm64",
+                      paths.cache / "versions" / "1.7.10" / "natives-linux-arm64",
+                      paths.cache / "versions" / _base / "natives"):
+            if _cand.is_dir():
+                natives_dir = str(_cand)
+                break
     if major == 8:
         # Java 8 runtime ships as a squashfs (device-verified path);
         # mount it at runtimes/jre8 for this launch.
