@@ -170,7 +170,10 @@ def build_launch(home, instance_name: str, plat=None):
     _extra_game = []
     _quickplay = ""
     if getattr(inst, "server", "") and ver.is_modern:
-        _features["has_quick_plays_support"] = True
+        # Pass ONLY --quickPlayMultiplayer as extra arg. Do NOT enable
+        # has_quick_plays_support: that also emits --quickPlayPath with
+        # an empty value -> jopt-simple fatal crash at startup.
+        _extra_game = ["--quickPlayMultiplayer", inst.server]
         _quickplay = inst.server
     cmd = build_command(ver, LaunchOptions(
         java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
