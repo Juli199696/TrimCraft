@@ -47,7 +47,7 @@ DEFAULT_MAPPING = {
     "gamepad_buttons": {
         "confirm": 0, "back": 1, "context": 2, "options": 3,
         "tabL": 4, "tabR": 5,
-        "up": 11, "down": 12, "left": 13, "right": 14,
+        "up": 11, "down": 12, "left": 13, "right": 14, "quit": 10,
     },
     "hat": {"up": 1, "down": 4, "left": 8, "right": 2},
     "stick": {"deadzone": 0.5, "initial_delay_ms": 350, "repeat_ms": 120,

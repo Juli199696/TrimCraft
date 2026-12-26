@@ -58,5 +58,26 @@ fi
 # one here. If unset, Accounts screen + auth.py report "approval pending".
 export TRIMCRAFT_MS_CLIENT_ID="${TRIMCRAFT_MS_CLIENT_ID:-}"
 
-# --- exec the UI (process replacement: clean return to muOS on exit) --------
-exec "$PYTHON_BIN" -m launcher.ui "$@"
+# --- frontend lifecycle -----------------------------------------------------
+# Stop the muOS frontend while TrimCraft/game owns the display (SIGSTOP,
+# like muOS's own app launcher); resume it when TrimCraft exits so it
+# repaints cleanly. Without this, frontend + game present competing
+# frames -> flicker. No-ops off-device (patterns absent).
+stop_frontend() {
+  pkill -STOP -x muxfrontend 2>/dev/null || true
+  pkill -STOP -f "ascii_emoji.mp4" 2>/dev/null || true
+  pkill -STOP -f "ascii_screensaver" 2>/dev/null || true
+}
+resume_frontend() {
+  pkill -CONT -x muxfrontend 2>/dev/null || true
+  pkill -CONT -f "ascii_emoji.mp4" 2>/dev/null || true
+  pkill -CONT -f "ascii_screensaver" 2>/dev/null || true
+}
+stop_frontend
+# Run UI as a child (NOT exec): Play execs launcher.run, which may
+# re-exec this UI on return; this shell waits through all of it, then
+# resumes the frontend. B / Exit row in the UI ends the loop.
+"$PYTHON_BIN" -m launcher.ui "$@"
+rc=$?
+resume_frontend
+exit $rc

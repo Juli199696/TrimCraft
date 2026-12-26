@@ -24,6 +24,8 @@ import sys
 import time
 
 CHORD_PAIRS = ((314, 315), (312, 313))
+# MENU/home button (BTN_MODE=316 / KEY_HOME=158): quit game -> launcher UI.
+MENU_CODES = (316, 158)
 HOLD_SECONDS = 0.15
 EVENT_SIZE = 24  # struct input_event on arm64: 2x long + u16 + u16 + s32
 
@@ -100,6 +102,9 @@ def main() -> int:
                 "<qqHHi", data, off)
             if typ != 1:  # EV_KEY
                 continue
+            if val == 1 and code in MENU_CODES:
+                kill_game()
+                return 0
             if val == 1:
                 pressed.add(code)
             elif val == 0:

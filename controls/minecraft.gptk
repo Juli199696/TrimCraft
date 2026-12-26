@@ -16,7 +16,6 @@ overlay = clear
 mouse_wheel_amount = 1
 start = esc
 select =  hold_state hotkey 
-guide = push_state text_input
 a = space
 b = q
 x = e
@@ -24,7 +23,7 @@ y = e
 
 l1 = mouse_wheel_down repeat
 l2 = mouse_right
-l3 = ctrl
+l3 = push_state text_input
 r1 = mouse_wheel_up repeat
 r2 = mouse_left
 r3 = shift
@@ -50,6 +49,7 @@ dpad = tab
 
 [controls:text_input]
 overlay = clear
+l3 = pop_state
 charset = extended
 start = pop_state
 up = prev_letter
@@ -62,6 +62,7 @@ y = push_state text_input_ip
 
 [controls:text_input_ip]
 overlay = clear
+l3 = pop_state
 charset = ip
 start = pop_state
 up = prev_letter

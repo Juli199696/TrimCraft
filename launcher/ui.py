@@ -1389,7 +1389,8 @@ class TrimCraftApp:
             evdev_fd = None
         ev_keys = {304: "confirm", 305: "back", 308: "context",
                    307: "options", 310: "tabL", 311: "tabR",
-                   312: "tabL", 313: "tabR", 314: "back", 315: "options"}
+                   312: "tabL", 313: "tabR", 314: "back", 315: "options",
+                   316: "quit", 158: "quit"}
         evbuf = ctypes.create_string_buffer(56)
         frame_ms = max(1, 1000 // max(1, fps))
         while not self.quit_requested:

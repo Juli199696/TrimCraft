@@ -69,18 +69,19 @@ def _select_auth(paths, inst, modern: bool):
 
 
 def _clear_framebuffer():
-    """Resume the muOS frontend after the game exits.
+    """Resume the muOS frontend after the game exits (unless returning
+    to the TrimCraft UI, which needs the display itself).
 
-    The game (Crusty backend) owns the display while running; the
-    frontend is SIGSTOP-suspended by muOS launchers. On exit we must
-    SIGCONT it so it repaints (otherwise its last frame / the game's
-    last frame stays on screen). Writing zeros to /dev/fb0 does NOT
-    clear the KMS scanout page on this device (page-flipped dumb
-    buffers) and corrupts the image — do not do that.
+    The frontend is SIGSTOP-suspended by the entry shim while
+    TrimCraft/game runs; SIGCONT lets it repaint. Writing zeros to
+    /dev/fb0 does NOT clear the KMS scanout page on this device
+    (page-flipped dumb buffers) and corrupts the image — never do that.
     """
     import os as _os
     if _os.environ.get("TRIMCRAFT_CLEAR_FB") == "0":
         return
+    if _os.environ.get("TRIMCRAFT_RETURN_TO_UI") == "1":
+        return  # UI reopens next and takes the display itself
     try:
         for name in _os.listdir("/proc"):
             if not name.isdigit():
