@@ -346,3 +346,61 @@ def pygame_event_to_action(event, mapper: ControllerMapper) -> InputEvent | None
         action = mapper.action_for_button(event.button, raw=True)
         return InputEvent(action, "gamepad") if action else None
     return None
+
+
+# gptokeyb2 uses one threshold for movement and mouse input on each axis.
+# A scale of 1 truncates nearly all mouse deltas to zero.
+STICK_SETTINGS = (
+    ("Camera sensitivity (right stick)", 2, 15, 5),
+    ("Dead zone (both sticks)", 5, 40, 20),
+)
+_STICK_LINE = re.compile(r"^([ \t]*(deadzone_scale|deadzone_x|deadzone_y)[ \t]*=[ \t]*)(\d+)", re.M)
+
+
+def _stick_config(text):
+    section = re.search(r"(?ms)^\[config\][^\n]*\n(.*?)(?=^\[|\Z)", text)
+    if not section:
+        raise ValueError("Missing controller config")
+    return section
+
+
+def stick_values(path):
+    defaults = [setting[3] for setting in STICK_SETTINGS]
+    if path is None:
+        return defaults
+    try:
+        config = _stick_config(path.read_text(encoding="utf-8")).group(1)
+        fields = {key: int(value) for _, key, value in _STICK_LINE.findall(config)}
+        return [fields["deadzone_scale"], round(fields["deadzone_x"] * 100 / 32768)]
+    except (OSError, KeyError, ValueError):
+        return defaults
+
+
+def save_stick_value(path, index, value):
+    """Update just the selected setting in the mapping used by the next Play."""
+    import tempfile
+
+    _, low, high, default = STICK_SETTINGS[index]
+    if not low <= value <= high:
+        raise ValueError("Outside stick range")
+    if index == 0:
+        changes = {"deadzone_scale": value}
+    else:
+        threshold = 6500 if value == default else round(value * 32768 / 100)
+        changes = {"deadzone_x": threshold, "deadzone_y": threshold}
+    text = path.read_bytes().decode("utf-8")
+    section = _stick_config(text)
+    config = section.group(1)
+    if not changes.keys() <= {key for _, key, _ in _STICK_LINE.findall(config)}:
+        raise ValueError("Incomplete controller config")
+    updated = _STICK_LINE.sub(
+        lambda m: m[1] + str(changes.get(m[2], m[3])), config)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write((text[:section.start(1)] + updated + text[section.end(1):]).encode())
+            out.close()
+            tmp.chmod(path.stat().st_mode & 0o777)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)

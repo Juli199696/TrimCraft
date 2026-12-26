@@ -69,8 +69,14 @@ device. Shader caches persist under each instance directory.
 
 ## In-game controls
 
+In **Settings**, use D-pad left/right to adjust **Camera sensitivity**
+(2–15, default 5) or **Dead zone** (5–40%, default 20%). X resets the
+selected value. Changes save to `controls/minecraft.gptk` for the next
+Play. Increase the dead zone if the player or camera moves at rest.
+Keep your mapping file when updating the launcher to retain these values.
+
 The left stick sends WASD with the muOS stick orientation. The right
-stick moves the camera with a 20% dead zone. The D-pad sends arrow keys.
+stick moves the camera with a default 20% dead zone. The D-pad sends arrow keys.
 Start opens the game menu. A jumps, B drops an item, X opens inventory
 and Y opens chat. L1 and R1 change hotbar slots. L2 uses an item and
 R2 attacks.

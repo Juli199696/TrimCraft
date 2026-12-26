@@ -40,10 +40,12 @@ import time
 from dataclasses import dataclass, field
 
 try:  # package-relative imports work for `python -m launcher.ui` and plain runs
+    from .controller import STICK_SETTINGS, save_stick_value, stick_values
     from .controller import ControllerMapper, DIRECTIONS, InputEvent, InputMux, TrimuiInput
     from . import diagnostics as diagnostics_mod
 except ImportError:  # executed as a loose script inside launcher/
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from controller import STICK_SETTINGS, save_stick_value, stick_values
     from controller import ControllerMapper, DIRECTIONS, InputEvent, InputMux, TrimuiInput  # type: ignore
     import diagnostics as diagnostics_mod  # type: ignore
 
@@ -1219,8 +1221,10 @@ class AccountsScreen(ListScreen):
 class SettingsScreen(ListScreen):
     title = "Settings"
 
-    def __init__(self):
+    def __init__(self, paths=None):
         super().__init__()
+        self.mapping = paths.home / "controls" / "minecraft.gptk" if paths else None
+        self.sticks = stick_values(self.mapping)
         self.items = [
             ("Music", True), ("Sound FX", True),
             ("Button glyphs: [A] text-safe", False),
@@ -1230,29 +1234,62 @@ class SettingsScreen(ListScreen):
         ]
 
     def rows(self):
-        out = []
+        out = [f"{STICK_SETTINGS[0][0]}   < {self.sticks[0]} / 15 >",
+               f"{STICK_SETTINGS[1][0]}   < {self.sticks[1]}% >"]
         for name, val in self.items:
             suffix = "" if val is None else ("  ON " if val else " OFF")
             out.append(name + suffix)
         return out
 
+    @property
+    def item_index(self):
+        return self.selected - len(STICK_SETTINGS)
+
     def hints(self):
+        if self.item_index < 0:
+            return {"left": "Less", "right": "More", "context": "Reset", "tabL": "Prev", "tabR": "Next"}
         return {"confirm/left/right": "Change", "back": "Back",
                 "tabL": "Prev tab", "tabR": "Next tab"}
 
+    def _change_stick(self, delta=None):
+        i = self.selected
+        _, low, high, default = STICK_SETTINGS[i]
+        value = default if delta is None else min(high, max(low, self.sticks[i] + delta))
+        if delta is not None and value == self.sticks[i]:
+            self.status = f"Range {low} to {high}. X restores the default."
+            return
+        if self.mapping is None:
+            self.status = "Controller settings need a TrimCraft installation."
+            return
+        try:
+            save_stick_value(self.mapping, i, value)
+        except (OSError, ValueError):
+            self.status = "Could not save. Check controls/minecraft.gptk."
+            return
+        self.sticks[i] = value
+        self.status = "Saved for next Play. Increase dead zone to reduce drift."
+
+    def context_action(self, app):
+        if self.item_index < 0:
+            self._change_stick()
+        else:
+            super().context_action(app)
+
     def _toggle(self):
-        name, val = self.items[self.selected]
+        name, val = self.items[self.item_index]
         if val is not None:
-            self.items[self.selected] = (name, not val)
+            self.items[self.item_index] = (name, not val)
             self.status = f"{name}: {'ON' if not val else 'OFF'}"
 
     def activate(self, app):
-        if self.selected == 2:  # glyph mode flip (display only here)
+        if self.item_index < 0:
+            self.status = "Left/right adjusts the value. X restores the default."
+        elif self.item_index == 2:  # glyph mode flip (display only here)
             app.unicode_glyphs = not app.unicode_glyphs
             self.items[2] = (f"Button glyphs: {'unicode' if app.unicode_glyphs else '[A] text-safe'}",
                              app.unicode_glyphs)
             self.status = "Glyph mode updated (footer hints use it next frame)."
-        elif self.selected == 5:  # FPS counter -> persisted via callback
+        elif self.item_index == 5:  # FPS counter -> persisted via callback
             name, val = self.items[5]
             new = not val
             self.items[5] = (name, new)
@@ -1264,12 +1301,14 @@ class SettingsScreen(ListScreen):
             self._toggle()
 
     def adjust(self, app, delta):
-        if self.selected in (0, 1):
-            name, val = self.items[self.selected]
-            self.items[self.selected] = (name, bool(val) if delta > 0 else not bool(val))
-        elif self.selected == 3:
+        if self.item_index < 0:
+            self._change_stick(delta)
+        elif self.item_index in (0, 1):
+            name, val = self.items[self.item_index]
+            self.items[self.item_index] = (name, bool(val) if delta > 0 else not bool(val))
+        elif self.item_index == 3:
             self.status = "Stick repeat adjustable in controls/mapping.json (stick section)."
-        elif self.selected == 4:
+        elif self.item_index == 4:
             self.status = ("If A/B feel swapped on device, swap 0<->1 in "
                            "controls/mapping.json -- do not edit code.")
 
@@ -1354,7 +1393,7 @@ class TrimCraftApp:
             HomeScreen(instances), InstancesScreen(instances),
             DownloadsScreen(downloads_provider, downloads_installer, instances),
             ModsScreen(mods or STUB_MODS), JavaScreen(runtime_paths),
-            AccountsScreen(account_labels, store_dir=account_store_dir), SettingsScreen(),
+            AccountsScreen(account_labels, store_dir=account_store_dir), SettingsScreen(runtime_paths),
             DiagnosticsScreen(run_diagnostics),
         ]
         self.tab_index = 0
