@@ -69,26 +69,31 @@ def _select_auth(paths, inst, modern: bool):
 
 
 def _clear_framebuffer():
-    """Blank the display after the game exits.
+    """Resume the muOS frontend after the game exits.
 
-    Weston/Crusty leaves the last presented frame in the KMS plane;
-    with the frontend suspended/dead the panel keeps showing the
-    frozen game frame. Writing black to fb0 page 0 clears it so the
-    frontend (or TrimCraft UI) repaints fresh. Best-effort only.
+    The game (Crusty backend) owns the display while running; the
+    frontend is SIGSTOP-suspended by muOS launchers. On exit we must
+    SIGCONT it so it repaints (otherwise its last frame / the game's
+    last frame stays on screen). Writing zeros to /dev/fb0 does NOT
+    clear the KMS scanout page on this device (page-flipped dumb
+    buffers) and corrupts the image — do not do that.
     """
     import os as _os
     if _os.environ.get("TRIMCRAFT_CLEAR_FB") == "0":
         return
     try:
-        with open("/dev/fb0", "r+b", buffering=0) as fb:
-            zero = bytes(65536)
-            remaining = 1280 * 720 * 4
-            while remaining > 0:
-                n = min(remaining, len(zero))
-                fb.write(zero[:n])
-                remaining -= n
-            fb.seek(0)
-            fb.flush()
+        for name in _os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{name}/cmdline", "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").decode(
+                        "utf-8", "replace")
+                if "muxfrontend" in cmd:
+                    import signal as _sig
+                    _os.kill(int(name), _sig.SIGCONT)
+            except Exception:
+                continue
     except Exception:
         pass
 
