@@ -129,6 +129,8 @@ class ControllerMapper:
         (axes, now_ms) given internal state -> trivially testable headlessly.
         """
         cfg = self.mapping.get("stick", {})
+        if cfg.get("invert_y"):
+            axis_y = -axis_y
         dead = float(cfg.get("deadzone", 0.5))
         direction = None
         if axis_y <= -dead:

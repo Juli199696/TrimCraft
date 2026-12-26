@@ -1446,6 +1446,7 @@ class TrimCraftApp:
                                 self.handle_event(_IE(
                                     "right" if _v > 0 else "left", "evdev"))
                             elif _t == 3 and _c == 17 and _v != 0:
+                                # hat axis is NOT inverted (only LEFTY stick is)
                                 self.handle_event(_IE(
                                     "down" if _v > 0 else "up", "evdev"))
                             elif _t == 3 and _c == 0:
