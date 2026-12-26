@@ -305,7 +305,7 @@ def _gptokeyb_prelaunch(paths: TrimCraftPaths) -> Optional[PreLaunch]:
     trimui_guid = TRIMUI_SDL_MAPPING.split(",", 1)[0]
     for index, mapping_line in enumerate(mappings):
         if mapping_line.split(",", 1)[0].lower() == trimui_guid:
-            mappings[index] = mapping_line.replace(",lefty:a1,", ",lefty:a1~,")
+            mappings[index] = mapping_line.replace(",lefty:a1~,", ",lefty:a1,")
             break
     else:
         mappings.append(TRIMUI_SDL_MAPPING)

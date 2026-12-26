@@ -1,14 +1,13 @@
 [config]
 charset = "server" "0123456789.:-abcdefghijklmnopqrstuvwxyz"
 deadzone_triggers = 3000
-mouse_scale = 6114
 mouse_delay = 16
 mouse_slow_scale = 30
 
-deadzone_mode = axial
-deadzone_x = 3000
-deadzone_y = 3000
-deadzone_scale = 7
+deadzone_mode = scaled_radial
+deadzone_x = 6500
+deadzone_y = 6500
+deadzone_scale = 5
 deadzone_delay = 16
 
 [controls]

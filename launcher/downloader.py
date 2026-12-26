@@ -167,33 +167,59 @@ def plan_downloads(version: Version, cache_root, plat: Optional[PlatformInfo] = 
 def asset_objects(cache_root: Path, index_data: dict) -> List[DownloadItem]:
     """Expand an asset index ({objects: {name: {hash,size}}}) to items."""
     cache = Path(cache_root)
+    out = []
+    for name, h, size in _asset_entries(index_data):
+        out.append(DownloadItem(
+            f"https://resources.download.minecraft.net/{h[:2]}/{h}",
+            cache / "assets" / "objects" / h[:2] / h,
+            h, size, "asset", name))
+    return out
+
+
+def _asset_entries(index_data):
     objects = index_data.get("objects") if isinstance(index_data, dict) else None
     if not isinstance(objects, dict):
         raise ValueError("asset index has no objects dictionary")
-    out: List[DownloadItem] = []
     seen = set()
-    for name in sorted(objects):
-        meta = objects[name]
+    for name, meta in objects.items():
         h = str(meta.get("hash", "")).lower() if isinstance(meta, dict) else ""
         if not re.fullmatch(r"[a-f0-9]{40}", h):
             raise ValueError(f"invalid asset hash for {name!r}")
         if h in seen:
             continue
         seen.add(h)
-        out.append(DownloadItem(
-            f"https://resources.download.minecraft.net/{h[:2]}/{h}",
-            cache / "assets" / "objects" / h[:2] / h,
-            h, int(meta.get("size", 0) or 0), "asset", name))
-    return out
+        yield name, h, int(meta.get("size", 0) or 0)
 
 
 def read_asset_downloads(cache_root, index_item: DownloadItem, *,
                          verify: bool = True) -> List[DownloadItem]:
     """Build the object plan from the shared, on-disk asset index."""
+    return asset_objects(Path(cache_root), _read_index(index_item, verify))
+
+
+def _read_index(index_item, verify=True):
     if verify and not file_is_valid(index_item.dest, index_item.sha1, index_item.size):
         raise ValueError(f"missing or invalid asset index {index_item.label}")
-    return asset_objects(Path(cache_root),
-                         json.loads(index_item.dest.read_text(encoding="utf-8")))
+    return json.loads(index_item.dest.read_text(encoding="utf-8"))
+
+
+def cached_assets_complete(cache, index_item):
+    """Check files in place without allocating a download plan on every Play."""
+    root = os.fspath(cache / "assets" / "objects")
+    for _, digest, size in _asset_entries(_read_index(index_item)):
+        filename = f"{root}/{digest[:2]}/{digest}"
+        try:
+            info = os.stat(filename)
+            if not stat.S_ISREG(info.st_mode):
+                return False
+            if size and info.st_size != size:
+                return False
+            if not size and sha1_of(filename) != digest:
+                return False
+        except OSError:
+            return False
+    return True
+
 
 
 @dataclass

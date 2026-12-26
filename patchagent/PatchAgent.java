@@ -1,59 +1,63 @@
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.security.ProtectionDomain;
-import org.objectweb.asm.*;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
+/** Synchronize RenderPearl's cached binding with Core4ES before 2D uploads. */
 public final class PatchAgent implements ClassFileTransformer {
-    private static final String ENCODER =
-        "com/mojang/renderpearl/backend/opengl/GlCommandEncoder";
+    private static final String GL = "org/lwjgl/opengl/GL33C";
+    private static final String BACKEND = "com/mojang/renderpearl/backend/opengl/";
 
-    public static void premain(String args, Instrumentation inst) {
-        inst.addTransformer(new PatchAgent());
+    public static void premain(String args, Instrumentation instrumentation) {
+        instrumentation.addTransformer(new PatchAgent());
     }
 
     @Override
     public byte[] transform(ClassLoader loader, String name, Class<?> type,
-                            ProtectionDomain domain, byte[] bytes) {
-        if (!ENCODER.equals(name)) return null;
-        ClassReader reader = new ClassReader(bytes);
+                            ProtectionDomain domain, byte[] original) {
+        if (!(BACKEND + "GlCommandEncoder").equals(name)) return null;
+        ClassReader reader = new ClassReader(original);
         ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
-        class EncoderVisitor extends ClassVisitor {
-            int matches;
+        class Encoder extends ClassVisitor {
+            int bindings;
 
-            EncoderVisitor() {
+            Encoder() {
                 super(Opcodes.ASM9, writer);
             }
 
             @Override
             public MethodVisitor visitMethod(int access, String method, String descriptor,
                                              String signature, String[] exceptions) {
-                MethodVisitor visitor = super.visitMethod(access, method, descriptor, signature, exceptions);
-                if (!method.equals("copyBufferToTexture") ||
-                    !descriptor.equals("(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;IIII" +
-                                       "Lcom/mojang/renderpearl/api/textures/GpuTexture;IIIIII)V")) {
-                    return visitor;
-                }
-                return new MethodVisitor(Opcodes.ASM9, visitor) {
+                MethodVisitor out = super.visitMethod(access, method, descriptor, signature, exceptions);
+                if (!method.equals("copyBufferToTexture") && !method.equals("writeToTexture")) return out;
+                return new MethodVisitor(Opcodes.ASM9, out) {
                     @Override
                     public void visitMethodInsn(int opcode, String owner, String call,
                                                 String desc, boolean isInterface) {
-                        if (opcode == Opcodes.INVOKESTATIC && owner.equals("org/lwjgl/opengl/GL33C")
-                                && call.equals("glTexSubImage2D") && desc.equals("(IIIIIIIIJ)V")) {
-                            // Source width and format.blockSize() in the 26.4.1 encoder.
-                            super.visitVarInsn(Opcodes.ILOAD, 4);
-                            super.visitVarInsn(Opcodes.ILOAD, 14);
-                            super.visitMethodInsn(opcode, "TrimCraftUpload", "upload",
-                                                  "(IIIIIIIIJII)V", false);
-                            matches++;
-                        } else {
+                        if (opcode == Opcodes.INVOKEVIRTUAL && owner.equals(BACKEND + "GlStateManager")
+                                && call.equals("_bindTexture") && desc.equals("(I)V")) {
+                            // Keep the game cache accurate, then bind even on a cache hit.
+                            super.visitInsn(Opcodes.DUP_X1);
                             super.visitMethodInsn(opcode, owner, call, desc, isInterface);
+                            super.visitIntInsn(Opcodes.SIPUSH, 3553); // GL_TEXTURE_2D
+                            super.visitInsn(Opcodes.SWAP);
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, GL, "glBindTexture", "(II)V", false);
+                            bindings++;
+                            return;
                         }
+                        super.visitMethodInsn(opcode, owner, call, desc, isInterface);
                     }
                 };
             }
         }
-        EncoderVisitor visitor = new EncoderVisitor();
-        reader.accept(visitor, 0);
-        return visitor.matches == 1 ? writer.toByteArray() : null;
+        Encoder encoder = new Encoder();
+        reader.accept(encoder, 0);
+        if (encoder.bindings != 2) return null;
+        System.err.println("TrimCraft: enabled explicit 2D upload bindings");
+        return writer.toByteArray();
     }
 }

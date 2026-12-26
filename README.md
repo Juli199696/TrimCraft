@@ -17,10 +17,10 @@ tweaks for the 1 GB memory budget, and a Python replacement for
 - **Minecraft 1.7.10 / 1.12.2 Forge**: proven playable via the legacy
   GL4ES stack (reference only; TrimCraft does not depend on it).
 - **Minecraft 26.4.1** (Java 25, LWJGL 3.4.3, Core4ES GL 3.3-core →
-  GLES 3.2 on the PowerVR hardware driver): reaches the **main menu**
-  and created a world; world loading currently crashes in a font
-  glyph texture upload (`GL error 1281` in Core4ES) — under
-  investigation. See `docs/GRAPHICS_2641.md` and
+  GLES 3.2 on the PowerVR hardware driver): tested on a local multiplayer server.
+  Loading text, pause menu labels and chat rendered correctly on the device.
+  Single-player still has a tighter memory budget. See
+  `docs/GRAPHICS_2641.md` and
   `docs/MEMORY_OPTIMIZATION.md`.
 - **Microsoft device-code sign-in** requires an approved application.
   Offline profiles support local play. See [authentication setup](docs/AUTHENTICATION.md).
@@ -65,9 +65,19 @@ TRIMCRAFT_HOME (/opt/trimcraft preferred, ext4)
 Minecraft uses the PowerVR hardware through WestonPack's GL4ES backend
 for legacy versions and Core4ES/OpenGL for modern versions. First-launch
 handheld settings reduce render distance and frame rate on the 1 GB
-device. Shader caches persist under each instance directory. The
-experimental 26.4.1 glyph diagnostic agent is opt-in via
-`TRIMCRAFT_AGENT=1`.
+device. Shader caches persist under each instance directory.
+
+## In-game controls
+
+The left stick sends WASD with the muOS stick orientation. The right
+stick moves the camera with a 20% dead zone. The D-pad sends arrow keys.
+Start opens the game menu. A jumps, B drops an item, X opens inventory
+and Y opens chat. L1 and R1 change hotbar slots. L2 uses an item and
+R2 attacks.
+
+With a text field focused, hold Select and tap Y for text or X for
+a server address. Use up and down to choose a character, right to
+insert, left to delete, Start to finish and Select to cancel.
 
 ## Development
 
@@ -95,8 +105,12 @@ Copy the entire `patchagent/` and `scripts/` directories with the launcher.
 Keep `scripts/legacy/xrandr` executable. The Java 25 Core4ES launch for 26.4.1
 loads `patchagent/core4es-upload.jar` automatically. Run `patchagent/build.sh`
 with JDK 17+ and curl on a host to rebuild it. Set `TRIMCRAFT_NO_AGENT=1`
-to disable the upload workaround. The Java agent packs strided subimages
-into a reusable direct buffer before sending them to OpenGL.
+to disable the upload workaround.
+The agent explicitly binds the destination texture for both direct and
+buffer uploads while preserving Minecraft's OpenGL error checks.
+The fast profile uses the default bitmap font. The TrimUI JVM profile
+uses C1 compilation on 26.4.1 with Java 25 to shorten startup, which may
+trade some sustained performance for faster loading.
 
 For Linux ARM64 LWJGL replacements, mirror each original Maven path under
 `cache/arm64-natives/`, including the original filename. Use the same

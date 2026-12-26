@@ -1,10 +1,30 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from launcher import bootstrap as boot
 from launcher.instances import (create_instance, list_instances,
                                 load_instance)
+
+
+class TestGameControls(unittest.TestCase):
+    def test_mu_os_stick_orientation(self):
+        from launcher.controller import TRIMUI_SDL_MAPPING
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            for name in ("libs/gptokeyb2", "controls/minecraft.gptk"):
+                (home / name).parent.mkdir()
+                (home / name).touch()
+            paths = boot.TrimCraftPaths.resolve(env={"TRIMCRAFT_HOME": td}, candidates=[])
+            legacy = TRIMUI_SDL_MAPPING.replace("lefty:a1,", "lefty:a1~,")
+            for setting in ("", "other,pad,lefty:a1~,\n" + legacy):
+                with patch.dict("os.environ", SDL_GAMECONTROLLERCONFIG=setting):
+                    helper = boot._gptokeyb_prelaunch(paths)
+                lines = helper.env["SDL_GAMECONTROLLERCONFIG"].splitlines()
+                self.assertIn("leftx:a0,lefty:a1,rightx:a2,righty:a3,", lines[-1])
+                if setting:
+                    self.assertEqual(lines[0], "other,pad,lefty:a1~,")
 
 
 class TestInstances(unittest.TestCase):

@@ -2,7 +2,8 @@
 
 Native Minecraft Java launcher core for TrimUI Smart Pro (ARM64, 1 GB
 RAM, muOS). **Native muOS app — fully self-contained**
-(see AGENTS.md). Host-only core so far: no UI, no device launches.
+(see AGENTS.md). The SDL2 launcher and 26.4.1 multiplayer client have run on the device.
+See README.md for current compatibility. The notes below record earlier work.
 
 ## Design decision: own thin layer, not minecraft-launcher-lib
 

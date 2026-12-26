@@ -1,5 +1,20 @@
 # Minecraft 26.4.1 on Core4ES — graphics status
 
+## Device result with explicit texture binding
+
+On the Smart Pro, the Java 25 agent rebinds the destination 2D texture
+after RenderPearl's cached bind in both upload methods. GL checks remain
+enabled. A local multiplayer test reached 45 advancements without error
+1281. F2 captures showed readable terrain loading text, pause menu labels
+and chat. This test used the default bitmap font and the PowerVR Core4ES
+backend at two chunks. It did not exercise the integrated server.
+
+The interval from the Datafixer log to server connection was 82 seconds
+with C1 and 108 seconds in an earlier default run. These are individual
+observations with different cache conditions, not full launch benchmarks.
+
+## Earlier investigation
+
 Device: TrimUI Smart Pro (A133P, PowerVR GE8300 r20p0, muOS 2508.4).
 Stack: Temurin JRE 25 (`/opt/minecraft26/jre25`), LWJGL 3.4.3, SDL3,
 RenderPearl OpenGL backend via Core4ES (`crusty_glx_core4es`, GL 3.3-core

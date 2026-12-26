@@ -175,6 +175,10 @@ def options_to_kv(opts: OptimizeOptions, version_id: str = "") -> Dict[str, str]
         kv["entityDistanceScaling"] = str(opts.entity_distance)
     if version >= (1, 18):
         kv["simulationDistance"] = str(opts.simulation_distance)
+    if version == (26, 4, 1) and opts.graphics_mode == "fast":
+        kv.update(forceUnicodeFont="false", preferredGraphicsBackend=json.dumps("opengl"),
+                  menuBackgroundBlurriness="0", panoramaScrollSpeed="0.0",
+                  chunkSectionFadeInTime="0.0")
     if opts.graphics_mode:
         if version < (1, 16):
             kv["fancyGraphics"] = json.dumps(opts.graphics_mode == "fancy")

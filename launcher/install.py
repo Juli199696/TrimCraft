@@ -7,7 +7,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 
-from .downloader import Downloader, file_is_valid, plan_downloads, read_asset_downloads
+from .downloader import Downloader, file_is_valid, plan_downloads, cached_assets_complete
 from .instances import create_instance, instance_dir, list_instances, load_instance
 from .java_manager import major_for
 from .models import Manifest, PlatformInfo, load_manifest, resolve_version_for_cache
@@ -131,11 +131,10 @@ def check_game_files(version, cache, target: PlatformInfo, *, items=None) -> Non
             raise IncompleteInstallError(f"Missing or incomplete {item.dest.name}. {repair}")
         if item.kind == "asset-index":
             try:
-                assets = read_asset_downloads(cache, item)
+                complete = cached_assets_complete(cache, item)
             except (OSError, ValueError) as exc:
                 raise IncompleteInstallError(f"Invalid asset index. {repair}") from exc
-            if any(not file_is_valid(asset.dest, asset.sha1 if not asset.size else "", asset.size)
-                   for asset in assets):
+            if not complete:
                 raise IncompleteInstallError(f"Assets incomplete. {repair}")
     check_native_jars(items, target)
 

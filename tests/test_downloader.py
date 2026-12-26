@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from launcher.downloader import (DownloadItem, Downloader, InsufficientSpaceError,
-                                 check_space, file_is_valid, plan_downloads,
+                                 cached_assets_complete, check_space, file_is_valid, plan_downloads,
                                  sha1_bytes)
 from launcher.main import main
 from launcher.models import (Manifest, PISTON_MANIFEST_URL, PlatformInfo, Version,
@@ -23,6 +23,24 @@ PAYLOAD = b"fake-jar-bytes-for-trimcraft-tests"
 
 
 class TestDownloader(unittest.TestCase):
+    def test_play_checks_cached_assets_without_download_plan(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            digest = sha1_bytes(PAYLOAD)
+            obj = root / "assets" / "objects" / digest[:2] / digest
+            obj.parent.mkdir(parents=True)
+            index = root / "index.json"
+            for size in (0, len(PAYLOAD)):
+                meta = {"hash": digest, "size": size}
+                index.write_text(json.dumps({"objects": {"a": meta, "b": meta}}))
+                item = DownloadItem("fake://index", index, sha1_bytes(index.read_bytes()))
+                self.assertFalse(cached_assets_complete(root, item))
+                obj.write_bytes(PAYLOAD)
+                self.assertTrue(cached_assets_complete(root, item))
+                obj.write_bytes(b"x" * len(PAYLOAD) if not size else b"x")
+                self.assertFalse(cached_assets_complete(root, item))
+                obj.unlink()
+
     def test_download_verify_and_skip(self):
         with tempfile.TemporaryDirectory() as td:
             dest = Path(td) / "lib.jar"

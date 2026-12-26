@@ -196,6 +196,8 @@ def build_launch(home, instance_name: str, plat=None, *, preflight=False):
             _agent_args = [f"-javaagent:{upload_agent}"]
         else:
             plan.warnings.append("Core4ES upload fix missing. Build patchagent/build.sh on the host.")
+    if ver.id == "26.4.1" and major == 25 and inst.jvm_profile == "trimui":
+        _agent_args.append("-XX:TieredStopAtLevel=1")
     _features = {"has_custom_resolution": True}
     _extra_game = []
     if inst.server and ver.is_modern and parse_version_tuple(ver.id) >= (1, 20):

@@ -3,7 +3,7 @@
 ## Launcher defaults
 
 On the first launch of a 26.4.1 instance, the `balanced`, `maxfps` and
-`trimui` profiles initialize four chunks of render distance, five chunks
+`trimui` profiles initialize two chunks of render distance, five chunks
 of simulation distance, 30 FPS, zero mipmaps and 50% entity distance.
 The first-launch configuration selects OpenGL for Core4ES. TrimCraft
 uses the local client JAR's data version for the settings file when
