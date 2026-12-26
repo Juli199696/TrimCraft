@@ -1,32 +1,30 @@
 [config]
-charset = "ip" "0123456789.:"
+charset = "server" "0123456789.:-abcdefghijklmnopqrstuvwxyz"
 deadzone_triggers = 3000
 mouse_scale = 6114
 mouse_delay = 16
 mouse_slow_scale = 30
 
 deadzone_mode = axial
-deadzone = 1000
+deadzone_x = 3000
+deadzone_y = 3000
 deadzone_scale = 7
 deadzone_delay = 16
 
 [controls]
-# Clear any defaults
 overlay = clear
 mouse_wheel_amount = 1
 start = esc
-select =  hold_state hotkey 
+back = hold_state hotkey
 a = space
 b = q
 x = e
-y = e
+y = t
 
 l1 = mouse_wheel_down repeat
 l2 = mouse_right
-l3 = push_state text_input
 r1 = mouse_wheel_up repeat
 r2 = mouse_left
-r3 = shift
 right_analog = mouse_movement
 
 left_analog_up = w
@@ -36,38 +34,41 @@ left_analog_right = d
 dpad = arrow_keys
 
 [controls:hotkey]
+overlay = parent
 a = enter
-b = enter
-x = enter
-y = enter
+b = esc
+x = push_state server_input
+y = push_state text_input
+l1 = mouse_slow
+l2 = ctrl
+r1 = f5
+r2 = shift
+left = a add_ctrl
 
-dpad = tab
-# Virtual keyboard (gptokeyb2 text_input FSM): hold GUIDE (MENU button,
-# SDL guide:b10) to enter text mode, release to exit. In text mode:
-# up/down cycle letter, right = add letter, left/B = backspace,
-# A = enter (confirm field), Start = exit text mode.
-
+# Open or focus a Minecraft field first, then hold Select and tap Y.
+# The selectable character appears in the Minecraft field.
 [controls:text_input]
 overlay = clear
-l3 = pop_state
 charset = extended
-start = pop_state
 up = prev_letter
 down = next_letter
 right = add_letter
-left = "backspace"
-a = "enter"
-b = "backspace"
-y = push_state text_input_ip
+left = remove_letter
+a = add_letter
+b = remove_letter
+x = toggle_case
+start = finish_text
+back = cancel_text
 
-[controls:text_input_ip]
+# Hold Select and tap X from a focused Minecraft field for addresses.
+[controls:server_input]
 overlay = clear
-l3 = pop_state
-charset = ip
-start = pop_state
+charset = server
 up = prev_letter
 down = next_letter
 right = add_letter
-left = "backspace"
-a = "enter"
-b = "backspace"
+left = remove_letter
+a = add_letter
+b = remove_letter
+start = finish_text
+back = cancel_text

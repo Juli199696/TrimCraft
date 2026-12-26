@@ -1,20 +1,19 @@
-"""Performance profiles for the 1 GB-RAM TrimUI Smart Pro.
+"""Minecraft performance profiles for the 1 GB RAM TrimUI Smart Pro.
 
-Profiles reduce CPU/GPU load for software-ish GL stacks (crusty_glx) and cap
-heap at 384M (maxfps/balanced) with SerialGC -- on 1 GB total RAM a parallel
-GC + large heap starves the rest of the system.
-
-Version awareness: Mojang's minimum simulationDistance is 5 since 1.18
-(and in 26.x). Older versions accept 2..32; we still floor at 5 there for
-perf, so the >=5 invariant holds for every profile we emit.
+The profiles use Serial GC and limit heap size to reserve memory for the
+graphics stack and operating system. Video defaults use each release's
+options.txt format. Minecraft 1.18 and later require simulation distance
+of at least five chunks.
 """
 from __future__ import annotations
 
+import json
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-PROFILES = ("maxfps", "balanced", "quality")
+PROFILES = ("maxfps", "balanced", "quality", "trimui")
 
 
 def parse_version_tuple(version_id: str) -> Tuple[int, ...]:
@@ -53,28 +52,36 @@ class OptimizeOptions:
     ambient_occlusion: bool = False
     biome_blend_radius: int = 1
     graphics_mode: Optional[str] = None   # fast | fancy (older versions)
+    entity_distance: float = 1.0
 
 
 _PROFILE_TABLE: Dict[str, dict] = {
     "maxfps": dict(render_distance=4, simulation_distance=5, max_fps=30,
                    mipmap_levels=0, clouds="off", particles=2,
                    entity_shadows=False, ambient_occlusion=False,
-                   biome_blend_radius=1),
+                   biome_blend_radius=0, entity_distance=0.5,
+                   graphics_mode="fast"),
     "balanced": dict(render_distance=6, simulation_distance=5, max_fps=60,
                      mipmap_levels=1, clouds="off", particles=2,
                      entity_shadows=False, ambient_occlusion=True,
-                     biome_blend_radius=2),
-    "quality": dict(render_distance=8, simulation_distance=6, max_fps=120,
+                     biome_blend_radius=1, entity_distance=0.75,
+                     graphics_mode="fast"),
+    "quality": dict(render_distance=8, simulation_distance=6, max_fps=60,
                     mipmap_levels=3, clouds="fast", particles=1,
                     entity_shadows=True, ambient_occlusion=True,
-                    biome_blend_radius=3),
+                    biome_blend_radius=2, graphics_mode="fancy"),
 }
 
 
 def profile_options(profile: str, version_id: str = "") -> OptimizeOptions:
-    if profile not in _PROFILE_TABLE:
+    if profile not in PROFILES:
         raise ValueError(f"unknown profile {profile!r}; expected one of {PROFILES}")
-    opts = OptimizeOptions(**_PROFILE_TABLE[profile])
+    version = parse_version_tuple(version_id)
+    modern_low = version[0] >= 26 and profile == "balanced"
+    preset = "maxfps" if profile == "trimui" or modern_low else profile
+    opts = OptimizeOptions(**_PROFILE_TABLE[preset])
+    if (1, 7) <= version < (1, 13) and preset == "maxfps":
+        opts.render_distance = 2
     validate_options(opts, version_id)
     return opts
 
@@ -101,6 +108,8 @@ def validate_options(opts: OptimizeOptions, version_id: str = "") -> None:
         raise ValueError(f"glDebugVerbosity out of range: {opts.gl_debug_verbosity}")
     if not (0 <= opts.biome_blend_radius <= 7):
         raise ValueError(f"biomeBlendRadius out of range: {opts.biome_blend_radius}")
+    if not (0.5 <= opts.entity_distance <= 5):
+        raise ValueError(f"entityDistanceScaling out of range: {opts.entity_distance}")
 
 
 @dataclass
@@ -116,11 +125,9 @@ class JvmProfile:
         return args + list(self.extra)
 
 
-def jvm_profile(profile: str) -> JvmProfile:
-    if profile == "maxfps":
-        return JvmProfile(heap_mb=384, min_heap_mb=256)
-    if profile == "balanced":
-        return JvmProfile(heap_mb=384, min_heap_mb=256)
+def jvm_profile(profile: str, java_major: int = 25) -> JvmProfile:
+    if profile in ("maxfps", "balanced") or (profile == "trimui" and java_major < 25):
+        return JvmProfile(heap_mb=384, min_heap_mb=128)
     if profile == "quality":
         return JvmProfile(heap_mb=512, min_heap_mb=384)
     if profile == "trimui":
@@ -137,25 +144,48 @@ def jvm_profile(profile: str) -> JvmProfile:
             "-XX:+UseCompactObjectHeaders",
             "-Xss512k",
         ])
-    raise ValueError(f"unknown profile {profile!r}; expected one of {PROFILES + ('trimui',)}")
+    raise ValueError(f"unknown profile {profile!r}; expected one of {PROFILES}")
 
 
-def options_to_kv(opts: OptimizeOptions) -> Dict[str, str]:
+def options_to_kv(opts: OptimizeOptions, version_id: str = "") -> Dict[str, str]:
+    # With no target version, use the current release's option names.
+    version = parse_version_tuple(version_id) if version_id else (26, 4)
+    ao = json.dumps(opts.ambient_occlusion) if version >= (1, 19, 3) else (
+        "2" if opts.ambient_occlusion else "0")
+    clouds = {"off": "false", "fast": "fast", "on": "true"}[opts.clouds]
     kv = {
         "renderDistance": str(opts.render_distance),
-        "simulationDistance": str(opts.simulation_distance),
         "maxFps": str(opts.max_fps),
         "mipmapLevels": str(opts.mipmap_levels),
-        "renderClouds": "false" if opts.clouds == "off" else "true",
-        "clouds": opts.clouds,
         "particles": str(opts.particles),
         "glDebugVerbosity": str(opts.gl_debug_verbosity),
-        "entityShadows": "true" if opts.entity_shadows else "false",
-        "ao": "true" if opts.ambient_occlusion else "false",
-        "biomeBlendRadius": str(opts.biome_blend_radius),
+        "ao": ao,
     }
+    if version < (1, 8):
+        kv["clouds"] = json.dumps(opts.clouds != "off")
+    elif version < (1, 19):
+        kv["renderClouds"] = clouds
+    else:
+        kv["renderClouds"] = json.dumps(clouds)
+    if version >= (1, 8, 1):
+        kv["entityShadows"] = json.dumps(opts.entity_shadows)
+    if version >= (1, 13):
+        kv["biomeBlendRadius"] = str(opts.biome_blend_radius)
+    if version >= (1, 16):
+        kv["entityDistanceScaling"] = str(opts.entity_distance)
+    if version >= (1, 18):
+        kv["simulationDistance"] = str(opts.simulation_distance)
     if opts.graphics_mode:
-        kv["graphicsMode"] = opts.graphics_mode
+        if version < (1, 16):
+            kv["fancyGraphics"] = json.dumps(opts.graphics_mode == "fancy")
+        elif version < (1, 21, 11):
+            kv["graphicsMode"] = "1" if opts.graphics_mode == "fancy" else "0"
+        else:
+            kv["graphicsPreset"] = json.dumps("custom")
+            kv["improvedTransparency"] = "false"
+            if opts.graphics_mode == "fast":
+                kv.update(cutoutLeaves="false", textureFiltering="0", weatherRadius="3",
+                          vignette="false")
     return kv
 
 
@@ -185,6 +215,40 @@ def apply_profile(game_dir, profile: str, version_id: str = "") -> Dict[str, str
     opts = profile_options(profile, version_id)
     path = Path(game_dir) / "options.txt"
     existing = read_options(path)
-    existing.update(options_to_kv(opts))
+    existing.update(options_to_kv(opts, version_id))
     write_options(path, existing)
     return existing
+
+
+def initialize_options(game_dir, profile: str, version_id: str,
+                       *, client_jar: Optional[Path] = None) -> bool:
+    """Write handheld defaults once, preserving existing options byte-for-byte."""
+    path = Path(game_dir) / "options.txt"
+    if path.exists():
+        return False
+    version = parse_version_tuple(version_id)
+    data_version = 1343 if version[:3] == (1, 12, 2) else None
+    if client_jar is not None and version >= (1, 14):
+        try:
+            with zipfile.ZipFile(client_jar) as jar:
+                # The embedded metadata is small. A locally installed custom
+                # client without it can still start with standard defaults.
+                with jar.open("version.json") as metadata:
+                    value = json.loads(metadata.read(65536)).get("world_version")
+            if type(value) is int and value > 0:
+                data_version = value
+        except (OSError, KeyError, ValueError, AttributeError, zipfile.BadZipFile):
+            pass
+
+    kv = {"version": str(data_version)} if data_version is not None else {}
+    kv.update(options_to_kv(profile_options(profile, version_id), version_id))
+    kv.update(fullscreen="false", enableVsync="false")
+    if version >= (26, 2):
+        kv["preferredGraphicsBackend"] = json.dumps("opengl")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("x", encoding="utf-8") as file:
+            file.write("".join(f"{key}:{value}\n" for key, value in kv.items()))
+    except FileExistsError:
+        return False
+    return True

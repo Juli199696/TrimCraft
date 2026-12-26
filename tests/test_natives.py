@@ -42,6 +42,24 @@ class TestClassifierSelection(unittest.TestCase):
             sels += select_native_artifacts(lib, ARM64)
         self.assertEqual([s.classifier for s in sels], ["natives-linux"])
 
+    def test_arm64_skips_optional_jtracy_native(self):
+        from launcher.command import build_command
+        from launcher.downloader import plan_downloads
+
+        ver = Version.from_dict({"id": "test", "libraries": [
+            {"name": "com.mojang:jtracy:1.14.42",
+             "downloads": {"artifact": {"url": "https://example.invalid/jtracy.jar"}}},
+            {"name": "com.mojang:jtracy:1.14.42:natives-linux",
+             "downloads": {"artifact": {"url": "https://example.invalid/native.jar"}}},
+        ]})
+        items = plan_downloads(ver, Path("cache"), ARM64)
+        self.assertEqual([item.kind for item in items], ["library"])
+        args = build_command(ver, plat=ARM64).argv
+        classpath = args[args.index("-cp") + 1]
+        self.assertIn("jtracy-1.14.42.jar", classpath)
+        self.assertNotIn("jtracy-1.14.42-natives-linux.jar", classpath)
+        self.assertEqual(len(plan_downloads(ver, Path("cache"), X86)), 2)
+
     def test_modern_windows_native_excluded_on_linux(self):
         ver = Version.from_dict(load_fixture("modern.json"))
         natives = [l for l in ver.libraries if l.is_native_only()]

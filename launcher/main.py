@@ -21,10 +21,12 @@ from pathlib import Path
 
 from . import bootstrap as _boot
 from .command import build_command, offline_profile, suggested_graphics_backend, AuthProfile, LaunchOptions
-from .downloader import Downloader, plan_downloads
+from .downloader import (Downloader, asset_objects, plan_downloads,
+                         read_asset_downloads)
 from .java_manager import (adoptium_binary_url, find_java, major_for,
                            runtime_dir_name)
-from .models import PlatformInfo, load_manifest, resolve_version
+from .models import (PlatformInfo, load_manifest, resolve_version,
+                     resolve_version_cached, resolve_version_for_cache)
 from .natives import select_native_artifacts
 
 
@@ -67,27 +69,37 @@ def cmd_resolve(args) -> int:
 
 
 def cmd_download(args) -> int:
-    ver = _resolve(args.version, args)
     plat = _plat(args)
     cache = Path(args.cache) if args.cache else \
         _boot.TrimCraftPaths.resolve().cache
-    asset_data = None
-    if getattr(args, "assets", False):
+    execute = args.execute
+    if execute:
+        ver = resolve_version_for_cache(cache, args.version)
+    else:
+        try:
+            ver = resolve_version_cached(cache, args.version)
+        except FileNotFoundError:
+            ver = _resolve(args.version, args)
+    items = plan_downloads(ver, cache, plat)
+    index = next((item for item in items if item.kind == "asset-index"), None)
+    if args.assets and not execute:
         from .models import fetch_json
-        url = ver.asset_index.get("url")
-        if url:
-            asset_data = fetch_json(url)
-    items = plan_downloads(ver, cache, plat, asset_index_data=asset_data)
+        if index is not None:
+            try:
+                items.extend(read_asset_downloads(cache, index))
+            except (OSError, ValueError):
+                items.extend(asset_objects(cache, fetch_json(index.url)))
     total = sum(i.size for i in items)
     print(f"plan for {ver.id}: {len(items)} files, {total} bytes "
-          f"({'EXECUTING' if args.execute else 'dry-run'}) cache={cache}")
+          f"({'EXECUTING' if execute else 'dry-run'}) cache={cache}")
     for it in items:
         present = "have" if it.dest.is_file() else "need"
         print(f"  [{present}] {it.kind:12s} {it.size:>10}  sha1={it.sha1 or '-':40s} {it.dest}")
-    if not args.execute:
+    if not execute:
         print("(dry-run; pass --execute to download)")
         return 0
-    result = Downloader(cache).download_all(items)
+    downloader = Downloader(cache)
+    result = downloader.install(items)
     print(f"downloaded {len(result.downloaded)} ({result.total_bytes} bytes), "
           f"skipped {len(result.skipped)} already-valid")
     return 0
@@ -187,9 +199,10 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("download", help="print/download the shared-cache file plan")
     d.add_argument("version")
     d.add_argument("--cache", default=None)
-    d.add_argument("--dry-run", action="store_true", help="print plan only (default)")
-    d.add_argument("--execute", action="store_true", help="actually download")
-    d.add_argument("--assets", action="store_true", help="also plan asset objects")
+    mode = d.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="print plan only (default)")
+    mode.add_argument("--execute", action="store_true", help="download game files and assets")
+    d.add_argument("--assets", action="store_true", help="include asset objects in dry-run output")
     d.set_defaults(func=cmd_download)
 
     c = sub.add_parser("plan-command", help="print the java argv without running it")
@@ -229,7 +242,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (KeyError, ValueError, RuntimeError) as exc:
+    except (KeyError, OSError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

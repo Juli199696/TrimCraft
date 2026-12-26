@@ -18,10 +18,10 @@ if [ -z "${TRIMCRAFT_HOME:-}" ]; then
         TRIMCRAFT_HOME="$(dirname "$0")"
     fi
 fi
-export TRIMCRAFT_HOME
-
 INSTANCE="${1:-mc112}"
 cd "$TRIMCRAFT_HOME"
+TRIMCRAFT_HOME="$(pwd -P)"
+export TRIMCRAFT_HOME
 # Prefer the device Python (/opt/python on muOS); fall back to PATH.
 PYTHON="${TRIMCRAFT_PYTHON:-/opt/python/bin/python3}"
 [ -x "$PYTHON" ] || PYTHON="$(command -v python3)"

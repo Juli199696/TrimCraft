@@ -1,15 +1,19 @@
-"""Java runtime selection by version metadata `javaVersion`.
-
-Maps a required major version to the on-device runtime directory name
-(jre8/jre17/jre21/jre25, mirroring the existing /opt/minecraft26 and
-PortMaster layouts) and builds Adoptium (Temurin) aarch64-glibc download
-URLs. This module never downloads a JRE itself during tests; provisioning
-is a separate, explicit step (`adoptium_download_url` + Downloader).
-"""
+"""Select Minecraft's Java runtime and install ARM64 Linux Temurin releases."""
 from __future__ import annotations
 
+import hashlib
+import os
+import re
+import shutil
+import tarfile
+import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
+from urllib.error import HTTPError
+
+from .downloader import DownloadItem, Downloader, check_space
+from .models import fetch_json
+from .natives import elf_machine
 
 # Mojang component -> major, for metadata too old/new to carry majorVersion
 COMPONENT_MAJOR = {
@@ -22,6 +26,15 @@ COMPONENT_MAJOR = {
 }
 
 SUPPORTED_MAJORS = (8, 16, 17, 21, 25)
+JAVA8_SQUASHFS = "zulu8.86.0.25-ca-jdk8.0.452-linux.squashfs"
+
+
+def find_java8_squashfs(libs: Path) -> Optional[Path]:
+    for directory in (libs, Path("/mnt/mmc/MUOS/PortMaster/libs")):
+        candidate = directory / JAVA8_SQUASHFS
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def major_for(component: str = "", major: int = 0) -> int:
@@ -92,8 +105,137 @@ def temurin_archive_url(major: int, version: str, os_name: str = "linux",
 
 def parse_java_version_output(text: str) -> int:
     """Parse `java -version` stderr ('openjdk version "17.0.12" ...') -> major."""
-    import re
     m = re.search(r'version\s+"(\d+)', text or "")
     if not m:
         return 0
     return int(m.group(1))
+
+
+def _temurin_package(major: int) -> tuple[str, str, int]:
+    # Adoptium's final ARM64 Java 16 release is also available as a JDK.
+    # Keep the exact major for Minecraft versions selecting Java 16.
+    image_types = ("jre", "jdk") if major == 16 else ("jre",)
+    for image_type in image_types:
+        try:
+            releases = fetch_json(adoptium_assets_url(major, image_type=image_type)
+                                  + "&page_size=1")
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise
+            continue
+        if not isinstance(releases, list):
+            raise ValueError(f"Unexpected Adoptium metadata for Java {major}")
+        for release in releases:
+            for binary in release.get("binaries", []):
+                package = binary.get("package") or {}
+                url = package.get("link", "")
+                checksum = package.get("checksum", "")
+                size = package.get("size", 0)
+                if (url.startswith("https://") and package.get("name", "").endswith(".tar.gz")
+                        and re.fullmatch(r"[a-fA-F0-9]{64}", checksum)
+                        and type(size) is int and size > 0):
+                    return url, checksum.lower(), size
+    raise RuntimeError(f"No ARM64 Linux Temurin package found for Java {major}.")
+
+
+def _archive_path(root: Path, name: str) -> Path:
+    target = root / name
+    if Path(name).is_absolute() or not target.resolve().is_relative_to(root):
+        raise ValueError(f"Unsafe runtime archive entry: {name}")
+    return target
+
+
+def _extract_runtime(archive_path: Path, staging: Path) -> Path:
+    staging.mkdir()
+    staging = staging.resolve()
+    with tarfile.open(archive_path, "r:gz") as archive:
+        entries = archive.getmembers()
+        check_space(staging, sum(member.size for member in entries if member.isfile()))
+        # Write regular files before creating links. Archive entries cannot
+        # redirect file writes through a symlink.
+        for member in entries:
+            destination = _archive_path(staging, member.name)
+            if member.isdir():
+                destination.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as source, destination.open("xb") as target:
+                    shutil.copyfileobj(source, target, 256 * 1024)
+                destination.chmod(0o644 | (member.mode & 0o111))
+            elif not (member.issym() or member.islnk()):
+                raise ValueError(f"Unsupported runtime archive entry: {member.name}")
+
+        children = list(staging.iterdir())
+        if len(children) != 1 or not children[0].is_dir():
+            raise ValueError("Temurin archive has an unexpected layout.")
+        runtime = children[0]
+        for member in entries:
+            if member.issym() or member.islnk():
+                destination = _archive_path(staging, member.name)
+                # Link targets must remain inside the directory after it is
+                # moved from its temporary location to its installed path.
+                base = destination.parent if member.issym() else staging
+                linked = (base / member.linkname).resolve()
+                if Path(member.linkname).is_absolute() or not linked.is_relative_to(runtime):
+                    raise ValueError(f"Unsafe runtime archive link: {member.name}")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if member.issym():
+                    destination.symlink_to(os.path.relpath(linked, destination.parent.resolve()))
+                else:
+                    os.link(linked, destination)
+    return runtime
+
+
+def install_runtime(major: int, runtime_root: Path, *,
+                    progress: Optional[Callable[[str, Optional[float]], None]] = None) -> Path:
+    """Download, verify and publish Java under `runtime_root/jre<N>`."""
+    if major not in SUPPORTED_MAJORS:
+        raise ValueError(f"Java {major} is unsupported.")
+    root = Path(runtime_root)
+    java = java_executable(root, major)
+    destination = java.parent.parent
+
+    def report(message: str, fraction: Optional[float] = None) -> None:
+        if progress is not None:
+            progress(message, fraction)
+
+    if java.is_file() and os.access(java, os.X_OK):
+        report(f"Java {major} is already installed.", 1.0)
+        return java
+    if destination.is_symlink() or (destination.exists() and
+                                   (not destination.is_dir() or any(destination.iterdir()))):
+        raise RuntimeError(f"Java {major} directory already exists at {destination}.")
+
+    report(f"Finding Java {major}...")
+    url, checksum, size = _temurin_package(major)
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".jre{major}-", dir=root) as work_dir:
+        work = Path(work_dir)
+        archive = work / "runtime.tar.gz"
+        report(f"Downloading Java {major}...", 0.0)
+        Downloader(root).download_one(
+            DownloadItem(url, archive, size=size, label=f"Java {major}"),
+            progress=lambda received: report(f"Downloading Java {major}...", received / size))
+        report(f"Verifying Java {major}...")
+        verified = hashlib.sha256()
+        with archive.open("rb") as file:
+            for chunk in iter(lambda: file.read(256 * 1024), b""):
+                verified.update(chunk)
+        if verified.hexdigest() != checksum:
+            raise ValueError(f"Checksum mismatch for Java {major}. Please retry.")
+        report(f"Extracting Java {major}...")
+        runtime = _extract_runtime(archive, work / "extract")
+        executable = runtime / "bin" / "java"
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise RuntimeError("Java is not executable. Install runtimes on ext4 with execution enabled.")
+        with executable.open("rb") as file:
+            if elf_machine(file.read(20)) != "arm64":
+                raise ValueError("Temurin archive does not contain an ARM64 Java executable.")
+        try:
+            runtime.rename(destination)
+        except OSError:
+            # A second install may have completed while preparing this one.
+            if not (java.is_file() and os.access(java, os.X_OK)):
+                raise
+    report(f"Java {major} installed.", 1.0)
+    return java

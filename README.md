@@ -13,7 +13,7 @@ mounts the WestonPack runtime and bind-mounts a patched Core4ES
 tweaks for the 1 GB memory budget, and a Python replacement for
 `westonwrap.sh` (`launcher/westonmini.py`, opt-in).
 
-## Status (honest)
+## Compatibility
 
 - **Minecraft 1.7.10 / 1.12.2 Forge**: proven playable via the legacy
   GL4ES stack (reference only; TrimCraft does not depend on it).
@@ -23,10 +23,8 @@ tweaks for the 1 GB memory budget, and a Python replacement for
   glyph texture upload (`GL error 1281` in Core4ES) — under
   investigation. See `docs/GRAPHICS_2641.md` and
   `docs/MEMORY_OPTIMIZATION.md`.
-- **Launcher core + UI**: unit-tested on host (68 tests) and
-  dry-run/UI verified on device. Microsoft device-code auth is
-  implemented but **blocked on Mojang application approval** —
-  offline profiles work meanwhile. See `docs/AUTHENTICATION.md`.
+- **Microsoft device-code sign-in** requires an approved application.
+  Offline profiles support local play. See [authentication setup](docs/AUTHENTICATION.md).
 
 ## Layout on device
 
@@ -39,6 +37,38 @@ TRIMCRAFT_HOME (/opt/trimcraft preferred, ext4)
   libs/           weston squashfs + patched libGL payloads
   controls/       mapping.json, minecraft.gptk
 ```
+
+## Install and play
+
+1. Copy the launcher package (`launcher/`, `controls/`, and `scripts/`)
+   into `/opt/trimcraft` or `/mnt/mmc/TrimCraft`. Copy the uppercase
+   `TrimCraft.sh` into `ROMS/Ports/` as the muOS entry. The UI needs
+   Python 3.10+ and either pygame or SDL2 with SDL2_ttf.
+2. Provision the WestonPack squashfs and controller binaries under
+   `libs/`. Open the **Java** tab and press **A** on a missing runtime to
+   download it. Manually installed ARM64 Java lives under `runtimes/jre<N>`.
+   Legacy Minecraft
+   also needs the patched ARM64 LWJGL 2 natives under
+   `cache/versions/1.7.10/natives-linux-arm64/` or the matching version's
+   `natives-linux-arm64/` directory.
+3. On a fresh install, TrimCraft creates vanilla 1.12.2 and 26.4.1
+   instances. Open **Downloads**, choose a release with Up/Down, and
+   press **A** to install it. Left/Right switches between releases,
+   snapshots, classic builds, and existing instances. The official
+   Java Edition list is cached after the first connection. A downloaded
+   release gets an instance on Home. Older versions, snapshots, and
+   imported loaders may require their own compatible Java and natives.
+4. Press **A** again on a completed download to play that instance, or
+   select it under **Home / Play**. Press **Y** in Downloads to verify and
+   repair files for the selected version. A launch setup error appears
+   on Home. Minecraft logs are under the instance's `game/logs/`.
+
+Minecraft uses the PowerVR hardware through WestonPack's GL4ES backend
+for legacy versions and Core4ES/OpenGL for modern versions. First-launch
+handheld settings reduce render distance and frame rate on the 1 GB
+device. Shader caches persist under each instance directory. The
+experimental 26.4.1 glyph diagnostic agent is opt-in via
+`TRIMCRAFT_AGENT=1`.
 
 ## Development
 

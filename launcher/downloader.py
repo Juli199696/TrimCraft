@@ -13,21 +13,29 @@ skipped. Stdlib urllib only.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import shutil
+import stat
+import tempfile
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from .models import Library, PlatformInfo, Version
-from .natives import select_native_artifacts
+from .natives import preferred_libraries, select_native_artifacts
+
+_CHUNK_SIZE = 256 * 1024
 
 
 def sha1_of(path) -> str:
     h = hashlib.sha1()
     with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 256), b""):
+        for chunk in iter(lambda: fh.read(_CHUNK_SIZE), b""):
             h.update(chunk)
     return h.hexdigest()
 
@@ -37,16 +45,15 @@ def sha1_bytes(data: bytes) -> str:
 
 
 def file_is_valid(path: Path, sha1: str = "", size: int = 0) -> bool:
-    if not path.is_file():
-        return False
-    if sha1:
-        try:
-            return sha1_of(path) == sha1.lower()
-        except OSError:
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or (size and info.st_size != size):
             return False
-    if size:
-        return path.stat().st_size == size
-    return path.stat().st_size > 0
+        if sha1:
+            return sha1_of(path) == sha1.lower()
+        return info.st_size > 0
+    except OSError:
+        return False
 
 
 @dataclass
@@ -55,7 +62,7 @@ class DownloadItem:
     dest: Path
     sha1: str = ""
     size: int = 0
-    kind: str = "file"          # client | library | native | asset-index | asset
+    kind: str = "file"          # client | library | native | logging | asset-index | asset
     label: str = ""
 
     def as_dict(self) -> dict:
@@ -65,7 +72,29 @@ class DownloadItem:
 
 def library_dest(cache_root: Path, lib: Library,
                  classifier: Optional[str] = None) -> Path:
-    return cache_root / "libraries" / lib.maven_path(classifier)
+    if classifier is not None and classifier != lib.classifier:
+        artifact = (lib.downloads.get("classifiers") or {}).get(classifier) or {}
+        path = artifact.get("path", "")
+    else:
+        artifact = lib.artifact_obj()
+        path = artifact.path if artifact else ""
+    relative = Path(path or lib.maven_path(classifier))
+    if relative.is_absolute() or ".." in relative.parts or "\\" in str(relative):
+        raise ValueError(f"invalid library path for {lib.name}: {relative}")
+    return cache_root / "libraries" / relative
+
+
+def logging_download(version: Version, cache_root) -> Optional[DownloadItem]:
+    config = version.client_logging.get("file") or {}
+    if not config.get("url"):
+        return None
+    filename = config.get("id", "")
+    if not filename or filename in {".", ".."} or any(
+            c in filename for c in "/\\\0"):
+        raise ValueError(f"invalid logging configuration filename {filename!r}")
+    dest = Path(cache_root) / "versions" / version.id / filename
+    return DownloadItem(config["url"], dest, config.get("sha1", ""),
+                        int(config.get("size", 0) or 0), "logging", filename)
 
 
 def plan_downloads(version: Version, cache_root, plat: Optional[PlatformInfo] = None,
@@ -82,7 +111,7 @@ def plan_downloads(version: Version, cache_root, plat: Optional[PlatformInfo] = 
         items.append(DownloadItem(client.url,
                                   cache / "versions" / version.id / f"{version.id}.jar",
                                   client.sha1, client.size, "client", version.id))
-    for lib in version.allowed_libraries(plat):
+    for lib in preferred_libraries(version, plat):
         native_sels = select_native_artifacts(lib, plat)
         plain = lib.artifact_obj()
         if plain and plain.url and not lib.is_native_only():
@@ -93,19 +122,21 @@ def plan_downloads(version: Version, cache_root, plat: Optional[PlatformInfo] = 
                 continue  # stripped x86 native on arm64: do not download
             if not sel.artifact or not sel.artifact.url:
                 continue
-            dest = Path(sel.artifact.path) if sel.artifact.path and \
-                sel.artifact.path.startswith("/") else None
-            if dest is None:
-                dest = library_dest(cache, lib, sel.classifier) \
-                    if not lib.is_native_only() else \
-                    cache / "libraries" / lib.maven_path()
+            dest = library_dest(cache, lib, sel.classifier)
             items.append(DownloadItem(sel.artifact.url, dest, sel.artifact.sha1,
                                       sel.artifact.size, "native",
                                       f"{lib.name}:{sel.classifier}"))
+    logging_item = logging_download(version, cache)
+    if logging_item is not None:
+        items.append(logging_item)
     if include_assets_index and version.asset_index.get("url"):
+        index_id = version.asset_index_id
+        if not index_id or index_id in {".", ".."} or any(
+                c in index_id for c in "/\\\0"):
+            raise ValueError(f"invalid asset index ID {index_id!r}")
         items.append(DownloadItem(
             version.asset_index["url"],
-            cache / "assets" / "indexes" / f"{version.asset_index_id}.json",
+            cache / "assets" / "indexes" / f"{index_id}.json",
             version.asset_index.get("sha1", ""),
             int(version.asset_index.get("size", 0) or 0),
             "asset-index", version.asset_index_id))
@@ -121,18 +152,33 @@ def plan_downloads(version: Version, cache_root, plat: Optional[PlatformInfo] = 
 def asset_objects(cache_root: Path, index_data: dict) -> List[DownloadItem]:
     """Expand an asset index ({objects: {name: {hash,size}}}) to items."""
     cache = Path(cache_root)
-    objects = index_data.get("objects") or {}
+    objects = index_data.get("objects") if isinstance(index_data, dict) else None
+    if not isinstance(objects, dict):
+        raise ValueError("asset index has no objects dictionary")
     out: List[DownloadItem] = []
+    seen = set()
     for name in sorted(objects):
         meta = objects[name]
-        h = meta.get("hash", "")
-        if not h:
+        h = str(meta.get("hash", "")).lower() if isinstance(meta, dict) else ""
+        if not re.fullmatch(r"[a-f0-9]{40}", h):
+            raise ValueError(f"invalid asset hash for {name!r}")
+        if h in seen:
             continue
+        seen.add(h)
         out.append(DownloadItem(
             f"https://resources.download.minecraft.net/{h[:2]}/{h}",
             cache / "assets" / "objects" / h[:2] / h,
             h, int(meta.get("size", 0) or 0), "asset", name))
     return out
+
+
+def read_asset_downloads(cache_root, index_item: DownloadItem, *,
+                         verify: bool = True) -> List[DownloadItem]:
+    """Build the object plan from the shared, on-disk asset index."""
+    if verify and not file_is_valid(index_item.dest, index_item.sha1, index_item.size):
+        raise ValueError(f"missing or invalid asset index {index_item.label}")
+    return asset_objects(Path(cache_root),
+                         json.loads(index_item.dest.read_text(encoding="utf-8")))
 
 
 @dataclass
@@ -166,48 +212,120 @@ class Downloader:
         self.timeout = timeout
         self._opener = opener  # injectable for tests: opener(url)->bytes
 
-    def _fetch(self, url: str) -> bytes:
+    def _chunks(self, url: str):
         if self._opener is not None:
-            return self._opener(url)
+            yield self._opener(url)
+            return
         req = urllib.request.Request(url, headers={"User-Agent": "TrimCraft/0.1.0"})
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
-            return resp.read()
+            length = resp.headers.get("Content-Length")
+            received = 0
+            for chunk in iter(lambda: resp.read(_CHUNK_SIZE), b""):
+                received += len(chunk)
+                yield chunk
+            if length and length.isdecimal() and received != int(length):
+                raise ValueError(f"incomplete response ({received}/{length} bytes)")
 
-    def download_one(self, item: DownloadItem) -> bool:
+    def download_one(self, item: DownloadItem,
+                     progress: Optional[Callable[[int], None]] = None) -> bool:
         """Returns True if downloaded, False if skipped as already-valid."""
         if file_is_valid(item.dest, item.sha1, item.size):
             return False
         item.dest.parent.mkdir(parents=True, exist_ok=True)
-        part = item.dest.with_suffix(item.dest.suffix + ".part") \
-            if item.dest.suffix else Path(str(item.dest) + ".part")
+        check_space(item.dest.parent, item.size)
         last_exc: Optional[Exception] = None
-        for _attempt in range(self.retries):
+        for attempt in range(self.retries):
+            part = None
             try:
-                data = self._fetch(item.url)
-                part.write_bytes(data)
-                if item.sha1 and sha1_bytes(data) != item.sha1.lower():
+                digest = hashlib.sha1() if item.sha1 else None
+                size = 0
+                with tempfile.NamedTemporaryFile(
+                        dir=item.dest.parent, prefix=f".{item.dest.name}.",
+                        suffix=".part", delete=False) as handle:
+                    part = Path(handle.name)
+                    for chunk in self._chunks(item.url):
+                        size += len(chunk)
+                        if item.size and size > item.size:
+                            raise ValueError(f"size exceeds expected {item.size} bytes")
+                        if digest is not None:
+                            digest.update(chunk)
+                        handle.write(chunk)
+                        if progress is not None:
+                            progress(size)
+                if digest is not None and digest.hexdigest() != item.sha1.lower():
                     raise ValueError(f"SHA1 mismatch for {item.url}")
-                if item.size and len(data) != item.size and item.kind == "client":
-                    # library sizes in metadata are exact too, but some CDNs
-                    # differ; only hard-fail on sha1 (above) generally
-                    pass
-                os.replace(str(part), str(item.dest))
+                if (item.size and size != item.size) or not (item.sha1 or size):
+                    raise ValueError(f"unexpected download size ({size} bytes)")
+                os.replace(part, item.dest)
                 return True
             except Exception as exc:  # retry transient + hash failures
                 last_exc = exc
-                try:
-                    if part.is_file():
-                        part.unlink()
-                except OSError:
-                    pass
-        raise RuntimeError(f"failed to download {item.url} -> {item.dest}: {last_exc}")
+            finally:
+                if part is not None:
+                    part.unlink(missing_ok=True)
+            if isinstance(last_exc, urllib.error.HTTPError) and last_exc.code in {
+                    400, 401, 403, 404, 410}:
+                break
+            if self._opener is None and attempt + 1 < self.retries:
+                time.sleep(0.5 * (2 ** min(attempt, 3)))
+        name = item.label or item.dest.name
+        raise RuntimeError(f"{name}: {last_exc} ({item.url})") from last_exc
+
+    def install(self, items: List[DownloadItem], progress=None) -> DownloadResult:
+        """Verify the shared cache and report progress for the transfers needed."""
+        index = next((item for item in items if item.kind == "asset-index"), None)
+        result = DownloadResult()
+        if index is not None:
+            # Discover the full byte count before displaying a percentage.
+            if self.download_one(index):
+                result.downloaded.append(index)
+                result.total_bytes += index.dest.stat().st_size
+            else:
+                result.skipped.append(index)
+            remaining = {item.dest: item for item in items if item is not index}
+            for item in read_asset_downloads(self.cache_root, index):
+                remaining.setdefault(item.dest, item)
+            remaining = remaining.values()
+        else:
+            remaining = items
+
+        pending = []
+        for item in remaining:
+            if file_is_valid(item.dest, item.sha1, item.size):
+                result.skipped.append(item)
+            else:
+                pending.append(item)
+        check_space(self.cache_root, sum(item.size for item in pending))
+        completed = 0
+        total = sum(item.size or 1 for item in pending)
+        for item in pending:
+            weight = item.size or 1
+            high_water = 0
+
+            def update(received):
+                nonlocal high_water
+                if item.size and received > high_water:
+                    high_water = min(weight, received)
+                    progress(min(0.99, (completed + high_water) / total))
+
+            if self.download_one(item, progress=update if progress else None):
+                result.downloaded.append(item)
+                result.total_bytes += item.dest.stat().st_size
+                if progress is not None:
+                    progress(min(0.99, (completed + weight) / total))
+            else:
+                result.skipped.append(item)
+            completed += weight
+        if progress is not None and result.downloaded:
+            progress(1.0)
+        return result
 
     def download_all(self, items: List[DownloadItem],
                      check_free_space: bool = True) -> DownloadResult:
         result = DownloadResult()
         if check_free_space:
             needed = sum(i.size for i in items
-                         if not file_is_valid(i.dest, i.sha1, i.size))
+                         if not file_is_valid(i.dest, size=i.size))
             check_space(self.cache_root, needed)
         for item in items:
             if self.download_one(item):

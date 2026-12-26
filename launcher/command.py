@@ -14,9 +14,10 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import optimizer as _opt
-from .downloader import library_dest
+from .downloader import library_dest, logging_download
+from .java_manager import major_for
 from .models import PlatformInfo, Version
-from .natives import select_native_artifacts
+from .natives import preferred_libraries, select_native_artifacts
 
 LAUNCHER_NAME = "TrimCraft"
 LAUNCHER_VERSION = "0.1.0"
@@ -84,7 +85,7 @@ class LaunchPlan:
 def _classpath(version: Version, cache: Path, plat: PlatformInfo) -> List[str]:
     paths: List[str] = []
     client_jar = cache / "versions" / version.id / f"{version.id}.jar"
-    for lib in version.allowed_libraries(plat):
+    for lib in preferred_libraries(version, plat):
         art = lib.artifact_obj()
         if art is None:
             continue                       # classifiers-only library (LWJGL2 platform)
@@ -95,7 +96,8 @@ def _classpath(version: Version, cache: Path, plat: PlatformInfo) -> List[str]:
             # the .so files. Legacy classifiers-dict natives (no plain
             # artifact) are extracted by the launcher instead — handled
             # above by the artifact check. See crash 04:09:19 regression.
-            paths.append(str(library_dest(cache, lib, lib.classifier)))
+            if select_native_artifacts(lib, plat):
+                paths.append(str(library_dest(cache, lib, lib.classifier)))
             continue
         paths.append(str(library_dest(cache, lib)))
     paths.append(str(client_jar))
@@ -173,10 +175,15 @@ def build_command(version: Version, options: Optional[LaunchOptions] = None,
         "quick_play_realms": "",
     }
 
-    jvm_prof = _opt.jvm_profile(opts.jvm_profile)
+    major = major_for(version.java_component, version.java_major) or 8
+    jvm_prof = _opt.jvm_profile(opts.jvm_profile, java_major=major)
     argv: List[str] = [opts.java_exe]
     argv += jvm_prof.jvm_args()
     argv += list(opts.extra_jvm_args)
+    logging = logging_download(version, cache)
+    logging_arg = version.client_logging.get("argument")
+    if logging and logging_arg and logging.dest.is_file():
+        argv.append(logging_arg.replace("${path}", str(logging.dest)))
 
     if version.is_modern:
         jvm_items = version.arguments.get("jvm") or []
@@ -184,7 +191,9 @@ def build_command(version: Version, options: Optional[LaunchOptions] = None,
         if not any("java.library.path" in a or "natives_directory" in str(a)
                    for a in argv):
             argv.append(f"-Djava.library.path={natives_dir}")
-        argv += ["-cp", sep.join(classpath), version.main_class]
+        if not any(flag in argv for flag in ("-cp", "-classpath", "--class-path")):
+            argv += ["-cp", sep.join(classpath)]
+        argv.append(version.main_class)
         argv += _expand_args(version.arguments.get("game") or [], mapping,
                              plat, opts.features)
     else:
@@ -203,7 +212,7 @@ def build_command(version: Version, options: Optional[LaunchOptions] = None,
             f"-Dminecraft.client.jar={cache}/versions/{version.id}/{version.id}.jar",
         ]
         _log4j = cache / "versions" / version.id / "log4j2.xml"
-        if _log4j.is_file():
+        if _log4j.is_file() and not (logging and logging_arg and logging.dest.is_file()):
             argv.append(f"-Dlog4j.configurationFile={_log4j}")
         argv += ["-cp", sep.join(classpath), version.main_class]
         legacy = version.minecraft_arguments or (

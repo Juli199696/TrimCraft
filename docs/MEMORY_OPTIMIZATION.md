@@ -1,5 +1,24 @@
 # Memory optimization — MC 26.4.1 on TrimUI Smart Pro
 
+## Launcher defaults
+
+On the first launch of a 26.4.1 instance, the `balanced`, `maxfps` and
+`trimui` profiles initialize four chunks of render distance, five chunks
+of simulation distance, 30 FPS, zero mipmaps and 50% entity distance.
+The first-launch configuration selects OpenGL for Core4ES. TrimCraft
+uses the local client JAR's data version for the settings file when
+available. Existing instances keep their current `options.txt` settings.
+[Java Edition options](https://minecraft.wiki/w/Options.txt_%28Java_Edition%29)
+· [Client JAR version metadata](https://minecraft.wiki/w/Version.json)
+
+The `balanced` and `maxfps` JVM profiles start with a 128 MiB heap and
+grow up to 384 MiB. The Java 25 `trimui` profile retains the measured
+256–448 MiB heap and the 256 MiB metaspace cap. Earlier Java runtimes
+use the 128–384 MiB profile when `trimui` is selected, since the compact
+object-header flag requires Java 25 in this configuration. The recorded
+benchmark below predates these launcher defaults.
+[JDK 25 release notes](https://www.oracle.com/java/technologies/javase/25all-relnotes.html)
+
 ## Step 2 — actual memory availability (device-probed 2026-12-26)
 
 - `MemTotal` 997,816 kB (≈974 MiB usable, not 1 GiB).

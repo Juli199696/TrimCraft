@@ -7,10 +7,13 @@ unless the library has no rules at all (then allowed).
 from __future__ import annotations
 
 import json
+import os
 import platform as _platform
 import re
+import tempfile
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 PISTON_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
@@ -138,7 +141,11 @@ class Library:
                          self.version, fname])
 
     def artifact_obj(self) -> Optional[Artifact]:
-        return Artifact.from_dict(self.downloads.get("artifact"))
+        artifact = Artifact.from_dict(self.downloads.get("artifact"))
+        if artifact is None and not self.downloads and self.url:
+            path = self.maven_path()
+            return Artifact(url=f"{self.url.rstrip('/')}/{path}", path=path)
+        return artifact
 
     # -- rules --------------------------------------------------------------
     def is_allowed(self, plat: Optional[PlatformInfo] = None,
@@ -201,6 +208,7 @@ class Version:
     minimum_launcher_version: int = 0
     raw: Dict[str, Any] = field(default_factory=dict)
     is_merged: bool = False
+    client_logging: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def is_modern(self) -> bool:
@@ -231,7 +239,7 @@ class Version:
             arguments=d.get("arguments") or {},
             minecraft_arguments=d.get("minecraftArguments", "") or "",
             minimum_launcher_version=int(d.get("minimumLauncherVersion", 0) or 0),
-            raw=d)
+            raw=d, client_logging=(d.get("logging") or {}).get("client") or {})
 
 
 def merge_versions(parent: Version, child: Version) -> Version:
@@ -262,7 +270,8 @@ def merge_versions(parent: Version, child: Version) -> Version:
                              else parent.minecraft_arguments),
         minimum_launcher_version=max(parent.minimum_launcher_version,
                                      child.minimum_launcher_version),
-        raw=child.raw, is_merged=True)
+        raw=child.raw, is_merged=True,
+        client_logging=child.client_logging or parent.client_logging)
 
 
 @dataclass
@@ -320,26 +329,67 @@ def resolve_version_cached(cache_root, version_id: str) -> Version:
     also be present). Used on device where network may be unavailable
     at launch time. Raises FileNotFoundError if the JSON is missing.
     """
-    import json as _json
-    from pathlib import Path as _Path
-    root = _Path(cache_root) / "versions"
+    return _resolve_version_tree(cache_root, version_id)
+
+
+def resolve_version_for_cache(cache_root, version_id: str, *,
+                              fetcher: Optional[Fetcher] = None) -> Version:
+    """Resolve local metadata and cache any missing official parents or releases."""
+    return _resolve_version_tree(cache_root, version_id, fetcher or fetch_json)
+
+
+def _resolve_version_tree(cache_root, version_id: str,
+                          fetcher: Optional[Fetcher] = None) -> Version:
+    root = Path(cache_root) / "versions"
     dicts: Dict[str, dict] = {}
-
-    def _load(vid: str) -> dict:
-        if vid not in dicts:
-            p = root / vid / f"{vid}.json"
-            if not p.is_file():
-                raise FileNotFoundError(f"cached version JSON missing: {p}")
-            dicts[vid] = _json.loads(p.read_text(encoding="utf-8"))
-        return dicts[vid]
-
-    # preload the inheritsFrom chain
-    chain, cur = [], version_id
-    while cur and cur not in dicts:
-        data = _load(cur)
-        chain.append(cur)
+    fetched = {}
+    manifest = None
+    cur = version_id
+    while cur:
+        if not isinstance(cur, str) or cur in {".", ".."} or any(
+                c in cur for c in "/\\\0"):
+            raise ValueError(f"invalid version ID {cur!r}")
+        if cur in dicts:
+            raise ValueError(f"inheritsFrom cycle at {cur!r}")
+        path = root / cur / f"{cur}.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            metadata_id = data.get("id") if isinstance(data, dict) else None
+            if not isinstance(metadata_id, str) or not metadata_id or \
+                    metadata_id in {".", ".."} or any(c in metadata_id for c in "/\\\0"):
+                raise ValueError(f"invalid version metadata in {path}")
+        except (FileNotFoundError, ValueError) as exc:
+            if fetcher is None:
+                raise
+            if manifest is None:
+                manifest = load_manifest(fetcher=fetcher)
+            entry = manifest.find(cur)
+            if entry is None:
+                if path.exists():
+                    raise ValueError(f"cannot read local version metadata {path}") from exc
+                raise FileNotFoundError(
+                    f"version {cur!r} is not in the official manifest. "
+                    f"Install its loader-generated JSON at {path}.") from exc
+            data = fetcher(entry["url"])
+            if not isinstance(data, dict) or data.get("id") != cur:
+                raise ValueError(f"invalid metadata response for version {cur!r}")
+            fetched[path] = data
+        dicts[cur] = data
         cur = data.get("inheritsFrom")
-    return resolve_version_from_dicts(version_id, dicts)
+    version = resolve_version_from_dicts(version_id, dicts)
+    for path, data in fetched.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".part",
+                                             delete=False) as handle:
+                temp_path = Path(handle.name)
+                handle.write(json.dumps(data).encode("utf-8"))
+            os.replace(temp_path, path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+    return version
 
 
 def resolve_version_from_dicts(version_id: str,

@@ -24,8 +24,10 @@ filesystem trees, so no device is needed here.
 from __future__ import annotations
 
 import os
+import shlex
 import signal
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
@@ -117,13 +119,13 @@ class TrimCraftPaths:
         cfg.update(parse_config_file(home / "trimcraft.conf"))
         def pick(key: str, default: str = "") -> str:
             return env.get(key) or cfg.get(key) or default
-        home = Path(pick("TRIMCRAFT_HOME", str(home)))
+        home = Path(pick("TRIMCRAFT_HOME", str(home))).absolute()
         libs = home / "libs"
         paths = cls(
             home=home,
-            cache=Path(pick("TRIMCRAFT_CACHE", str(home / "cache"))),
+            cache=Path(pick("TRIMCRAFT_CACHE", str(home / "cache"))).absolute(),
             instances=home / "instances",
-            runtimes=Path(pick("TRIMCRAFT_RUNTIMES", str(home / "runtimes"))),
+            runtimes=Path(pick("TRIMCRAFT_RUNTIMES", str(home / "runtimes"))).absolute(),
             libs=libs,
             weston_squashfs=None,
             weston_mount=Path(pick("TRIMCRAFT_WESTON_MOUNT",
@@ -193,22 +195,21 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
     env = dict(os.environ if env is None else env)
     plan = BootstrapPlan(paths=paths)
     squashfs = paths.weston_squashfs or find_weston_squashfs(paths)
-    if squashfs is None:
+    if not squashfs or not squashfs.is_file():
         plan.warnings.append(
             f"{WESTON_SQUASHFS_NAME} not found under {paths.libs} "
             f"(or legacy fallback); weston libs unavailable")
     else:
-        paths.weston_mount.mkdir(parents=True, exist_ok=True)
         # Clear any stale mount from a previous launcher/westonwrap run
         # (proven .start scripts do the same); never fails the plan.
         # Bind target first (parent mount is busy while it exists).
-        _rel = BACKEND_LIBGL_TARGET.get(
-            backend or "", "lib_aarch64/graphics/core4es_glxpass/libGL.so")
+        targets = [paths.weston_mount / rel
+                   for rel in BACKEND_LIBGL_TARGET.values()]
+        targets.append(paths.weston_mount)
+        commands = [shlex.join(["umount", str(target)]) + " 2>/dev/null"
+                    for target in targets]
         plan.mounts.append(MountStep(
-            argv=["sh", "-c",
-                  f"umount {paths.weston_mount}/{_rel} 2>/dev/null; "
-                  f"umount {paths.weston_mount} 2>/dev/null; "
-                  f"umount -l {paths.weston_mount} 2>/dev/null; true"],
+            argv=["sh", "-c", "; ".join([*commands, "true"])],
             cleanup_argv=[],
             description=f"clear stale weston mount {paths.weston_mount}"))
         plan.mounts.append(MountStep(
@@ -281,25 +282,13 @@ def build_bootstrap_plan(paths: TrimCraftPaths, backend: str = "",
     gptk = _gptokeyb_prelaunch(paths)
     if gptk is not None:
         plan.pre_launch.append(gptk)
-    # Start+Select instant-quit watcher (evdev; guaranteed fallback
-    # to gptokeyb2's built-in kill switch). Only on the real device,
-    # where the TRIMUI controller node exists.
-    try:
-        _devs = Path("/proc/bus/input/devices").read_text(
-            encoding="utf-8", errors="replace")
-    except Exception:
-        _devs = ""
-    if "TRIMUI" in _devs:
-        import sys as _sys
-        plan.pre_launch.append(PreLaunch(
-            argv=[_sys.executable, "-m", "launcher.hotkeywatch"],
-            env={},
-            description="Start+Select quit watcher (evdev)"))
     return plan
 
 
 def _gptokeyb_prelaunch(paths: TrimCraftPaths) -> Optional[PreLaunch]:
     """gptokeyb2 PreLaunch if binary+mapping are found, else None."""
+    from .controller import TRIMUI_SDL_MAPPING
+
     binary = None
     for cand in (paths.home / "libs" / "gptokeyb2",
                  Path(GPTK_LEGACY_BINARY)):
@@ -322,22 +311,22 @@ def _gptokeyb_prelaunch(paths: TrimCraftPaths) -> Optional[PreLaunch]:
             break
     if mapping is None:
         return None
+    mappings = os.environ.get("SDL_GAMECONTROLLERCONFIG", "").splitlines()
+    trimui_guid = TRIMUI_SDL_MAPPING.split(",", 1)[0]
+    for index, mapping_line in enumerate(mappings):
+        if mapping_line.split(",", 1)[0].lower() == trimui_guid:
+            mappings[index] = mapping_line.replace(",lefty:a1,", ",lefty:a1~,")
+            break
+    else:
+        mappings.append(TRIMUI_SDL_MAPPING)
     env = {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/tmp/weston_runtime",
-           "TEXTINPUTINTERACTIVE": "Y"}
-    # gptokeyb2 needs a GameController mapping to see the TrimUI pad
-    # ("Recorded 0 existing controllers" without it — SSH launches lack
-    # the frontend-provided env). Official muOS mapping (device-verified):
-    env.setdefault("SDL_GAMECONTROLLERCONFIG",
-                   "03000000000000000000000001000000,TRIMUI Smart Pro Controller,"
-                   "x:b2,a:b0,b:b1,y:b3,back:b8,guide:b10,start:b9,"
-                   "dpleft:h0.8,dpdown:h0.4,dpright:h0.2,dpup:h0.1,"
-                   "leftshoulder:b4,lefttrigger:b6,rightshoulder:b5,"
-                   "righttrigger:b7,leftx:a0,lefty:a1,rightx:a2,righty:a3,"
-                   "platform:Linux")
+           "SDL_GAMECONTROLLERCONFIG": "\n".join(mappings)}
     if interpose is not None:
         env["LD_PRELOAD"] = str(interpose)
     return PreLaunch(
-        argv=[str(binary), "java", "-c", str(mapping)],
+        # Send a window close on the helper's exit shortcut. The game
+        # supervisor owns PID-scoped shutdown for the built-in controller.
+        argv=[str(binary), "-P", "-c", str(mapping), "java"],
         env=env,
         description="gptokeyb2 controller translation (java window)")
 
@@ -368,6 +357,8 @@ class Bootstrap:
         self.process: Optional[object] = None
 
     def mount_step(self, step: MountStep) -> None:
+        if step.argv[0] == "mount" and "--bind" not in step.argv:
+            Path(step.argv[-1]).mkdir(parents=True, exist_ok=True)
         self._run(step.argv, check=True)
         self._mounted.append(step)
 
@@ -378,23 +369,30 @@ class Bootstrap:
     def cleanup(self) -> None:
         """Unmount in reverse order; kill the JVM process group if running.
         Idempotent: safe to call from signal handlers / finally blocks."""
-        proc = self.process
-        if proc is not None and getattr(proc, "poll", lambda: 0)() is None:
+        proc, self.process = self.process, None
+        if proc is not None:
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except Exception:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
-        self.process = None
-        for proc in self._pre_procs:
-            try:
-                if getattr(proc, "poll", lambda: 0)() is None:
-                    proc.terminate()
-            except Exception:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=4)
+            except ProcessLookupError:
                 pass
-        self._pre_procs = []
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+        helpers, self._pre_procs = self._pre_procs, []
+        for proc in helpers:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=2)
+                except ProcessLookupError:
+                    pass
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
         while self._mounted:
             step = self._mounted.pop()
             if not step.cleanup_argv:
@@ -409,19 +407,17 @@ class Bootstrap:
             penv = dict(base_env)
             penv.update(pre.env)
             argv = list(pre.argv)
-            # gptokeyb2 must not start before Xwayland exists (it would
-            # record 0 controllers / miss the X display in SSH launches).
+            # Wait for the Xwayland socket before starting gptokeyb2.
             if argv and "gptokeyb2" in argv[0]:
-                import shlex as _shlex
                 argv = ["sh", "-c",
                         "while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 0.2; done; "
-                        f"exec {_shlex.join(argv)}"]
+                        f"exec {shlex.join(argv)}"]
             try:
                 self._pre_procs.append(subprocess.Popen(
-                    list(pre.argv), env=penv,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-            except Exception:
-                pass
+                    argv, env=penv, start_new_session=True,
+                    stdout=subprocess.DEVNULL))
+            except OSError as exc:
+                print(f"trimcraft: {pre.description}: {exc}", file=sys.stderr)
 
     def launch(self, argv: Sequence[str], cwd: Optional[str] = None,
                skip_mount: bool = False):
@@ -430,10 +426,10 @@ class Bootstrap:
         (e.g. to show per-step splash text in run.py)."""
         env = dict(os.environ)
         env.update(self.plan.env)
-        if not skip_mount:
-            self.mount_all()
-        self._start_prelaunch(env)
         try:
+            if not skip_mount:
+                self.mount_all()
+            self._start_prelaunch(env)
             self.process = subprocess.Popen(
                 list(argv), cwd=cwd, env=env, start_new_session=True)
             return self.process.wait()
@@ -454,21 +450,27 @@ class Bootstrap:
                           width=width, height=height)
         env = dict(os.environ)
         env.update(self.plan.env)
-        if not skip_mount:
-            self.mount_all()
-        mini.start()
         try:
+            if not skip_mount:
+                self.mount_all()
+            mini.start()
             self._start_prelaunch(mini.app_env(env))
             self.process = subprocess.Popen(
                 list(argv), cwd=cwd, env=mini.app_env(env),
                 start_new_session=True)
             return self.process.wait()
         finally:
-            mini.cleanup()
-            self.cleanup()
+            try:
+                mini.cleanup()
+            finally:
+                self.cleanup()
 
     def __enter__(self):
-        self.mount_all()
+        try:
+            self.mount_all()
+        except BaseException:
+            self.cleanup()
+            raise
         return self
 
     def __exit__(self, *exc):
@@ -477,9 +479,8 @@ class Bootstrap:
 
 
 def install_signal_handlers(bootstrap: Bootstrap) -> None:
-    """SIGINT/SIGTERM -> cleanup mounts + JVM group, then exit 128+sig."""
+    """Unwind launch cleanup on SIGINT/SIGTERM and exit with 128+signal."""
     def _handler(signum, _frame):
-        bootstrap.cleanup()
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGINT, _handler)
     signal.signal(signal.SIGTERM, _handler)

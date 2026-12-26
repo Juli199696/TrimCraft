@@ -71,7 +71,7 @@ class FakeTransport:
                                            "expires_in": 86400})
         if url.endswith("/minecraft/profile"):
             assert headers["Authorization"] == "Bearer MC_SECRET"
-            return TransportResponse(200, {"id": "abc123uuid", "name": "Steve"})
+            return TransportResponse(200, {"id": "aabbccddeeff00112233445566778899", "name": "Steve"})
         if "entitlements" in url:
             return TransportResponse(200, {"items": [{"name": "product_minecraft"}]})
         raise AssertionError(f"unexpected URL {url}")
@@ -106,7 +106,7 @@ class AuthChainTest(unittest.TestCase):
 
     def test_full_chain_profile_and_entitlements(self):
         acct = self._login()
-        self.assertEqual(acct.profile_id, "abc123uuid")
+        self.assertEqual(acct.profile_id, "aabbccddeeff00112233445566778899")
         self.assertEqual(acct.profile_name, "Steve")
         self.assertEqual(acct.ms_refresh_token, "MS_REFRESH_SECRET")
         self.assertEqual(acct.mc_access_token, "MC_SECRET")
@@ -117,10 +117,10 @@ class AuthChainTest(unittest.TestCase):
         acct = self._login()
         path = self.store.save(acct)
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-        loaded = self.store.load("abc123uuid")
+        loaded = self.store.load("aabbccddeeff00112233445566778899")
         self.assertEqual(loaded.profile_name, "Steve")
         self.assertEqual([a.profile_id for a in self.store.list_accounts()],
-                         ["abc123uuid"])
+                         ["aabbccddeeff00112233445566778899"])
 
     def test_logs_contain_no_secrets(self):
         self.store.save(self._login())
@@ -147,13 +147,40 @@ class AuthChainTest(unittest.TestCase):
         fresh = self.client.ensure_valid(acct, store=self.store)
         self.assertEqual(fresh.mc_access_token, "MC_SECRET")
         self.assertEqual(fresh.profile_name, "Steve")
-        self.assertEqual(self.store.load("abc123uuid").mc_access_token, "MC_SECRET")
+        self.assertEqual(self.store.load("aabbccddeeff00112233445566778899").mc_access_token, "MC_SECRET")
 
     def test_remove_account(self):
         self.store.save(self._login())
-        self.assertTrue(self.store.remove("abc123uuid"))
-        self.assertFalse(self.store.remove("abc123uuid"))
+        self.assertTrue(self.store.remove("aabbccddeeff00112233445566778899"))
+        self.assertFalse(self.store.remove("aabbccddeeff00112233445566778899"))
         self.assertEqual(self.store.list_accounts(), [])
+
+    def test_device_code_uses_verification_uri_from_microsoft(self):
+        client = AuthClient("test", transport=lambda *args, **kwargs: TransportResponse(
+            200, {"device_code": "code", "user_code": "test-code",
+                  "verification_uri": "https://microsoft.com/devicelogin"}))
+        self.assertEqual(client.request_device_code().verification_url,
+                         "https://microsoft.com/devicelogin")
+
+    def test_xbox_and_minecraft_service_errors_are_actionable(self):
+        client = AuthClient("test", transport=lambda *args, **kwargs:
+                            TransportResponse(401, {"XErr": 2148916238}))
+        with self.assertRaisesRegex(AuthError, "Xbox family settings"):
+            client._xsts_token("token")
+        client.transport = lambda *args, **kwargs: TransportResponse(403)
+        with self.assertRaisesRegex(AuthError, "launcher approval"):
+            client._minecraft_token("user", "token")
+        client.transport = lambda *args, **kwargs: TransportResponse(404)
+        with self.assertRaisesRegex(AuthError, "No Minecraft Java profile"):
+            client.fetch_profile("token")
+
+    def test_remove_selected_account_selects_offline(self):
+        account = self._login()
+        self.store.save(account)
+        self.store.select(account.profile_id)
+        self.assertEqual(self.store.active_key(), account.profile_id)
+        self.assertTrue(self.store.remove(account.profile_id))
+        self.assertEqual(self.store.active_key(), "offline")
 
     def test_missing_client_id_clear_error(self):
         with unittest.mock.patch.dict(os.environ, {}, clear=True):

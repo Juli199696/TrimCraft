@@ -11,6 +11,10 @@ through build_command/Bootstrap with an injected runner.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import os
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,9 +22,11 @@ from .bootstrap import (Bootstrap, MountStep, TrimCraftPaths,
                         build_bootstrap_plan, install_signal_handlers,
                         parse_config_file)
 from .command import build_command, offline_profile, LaunchOptions, suggested_graphics_backend
-from .instances import load_instance
-from .java_manager import find_java, major_for, runtime_dir_name
-from .models import PlatformInfo, resolve_version, resolve_version_cached
+from .install import check_game_files
+from .instances import load_instance, instance_dir
+from .java_manager import find_java, find_java8_squashfs, major_for, runtime_dir_name
+from .models import PlatformInfo, resolve_version_cached
+from .optimizer import initialize_options, parse_version_tuple
 
 
 def _select_auth(paths, inst, modern: bool):
@@ -30,7 +36,6 @@ def _select_auth(paths, inst, modern: bool):
     (accounts/offline_username.txt). Legacy versions use the proven
     --accessToken 0 form. Never logs token values.
     """
-    import os as _os
     username = inst.username or "Player"
     uf = paths.home / "accounts" / "offline_username.txt"
     try:
@@ -38,29 +43,29 @@ def _select_auth(paths, inst, modern: bool):
             username = uf.read_text(encoding="utf-8").strip() or username
     except Exception:
         pass
-    try:
-        from .auth import AccountStore, AuthClient
-        from .command import AuthProfile
-        store = AccountStore(str(paths.home / "accounts"))
-        accts = store.list_accounts()
-        cfg = parse_config_file(paths.home / "trimcraft.conf")
-        cid = _os.environ.get("TRIMCRAFT_MS_CLIENT_ID") or \
-            cfg.get("TRIMCRAFT_MS_CLIENT_ID", "")
-        if accts and cid:
-            acct = AuthClient(client_id=cid).ensure_valid(accts[0],
-                                                           store=store)
-            uid = acct.profile_id or ""
-            if len(uid) == 32 and all(c in "0123456789abcdefABCDEF"
-                                      for c in uid):
-                uid = "-".join([uid[:8], uid[8:12], uid[12:16],
-                                uid[16:20], uid[20:]])
-            return AuthProfile(username=acct.profile_name or username,
-                               uuid=uid,
-                               access_token=acct.mc_access_token,
-                               user_type="msa")
-    except Exception as exc:  # fall back to offline, no secrets in msg
-        print(f"trimcraft: MS auth unavailable ({type(exc).__name__}); "
-              f"using offline profile")
+    from .auth import AccountStore, AuthClient, AuthError
+    from .command import AuthProfile
+
+    store = AccountStore(str(paths.home / "accounts"))
+    active = store.active_key()
+    if active != "offline":
+        accounts = store.list_accounts()
+        account = (next((saved for saved in accounts if saved.profile_id == active), None)
+                   if active else (accounts[0] if accounts else None))
+        if active and account is None:
+            raise RuntimeError("The selected account is missing. Choose an account in Accounts.")
+        if account:
+            config = parse_config_file(paths.home / "trimcraft.conf")
+            client_id = os.environ.get("TRIMCRAFT_MS_CLIENT_ID") or config.get("TRIMCRAFT_MS_CLIENT_ID")
+            try:
+                account = AuthClient(client_id=client_id).ensure_valid(account, store=store)
+            except AuthError as exc:
+                raise RuntimeError(f"Microsoft sign-in: {exc}") from exc
+            except OSError as exc:
+                raise RuntimeError("Could not refresh Microsoft sign-in. Check Wi-Fi or choose Offline in Accounts.") from exc
+            return AuthProfile(username=account.profile_name, uuid=account.profile_id,
+                               access_token=account.mc_access_token, user_type="msa",
+                               client_id=client_id)
     auth = offline_profile(username)
     if not modern:
         auth.access_token = "0"
@@ -99,27 +104,45 @@ def _clear_framebuffer():
         pass
 
 
-def build_launch(home, instance_name: str, plat=None):
+def build_launch(home, instance_name: str, plat=None, *, preflight=False):
     """Returns (Bootstrap, argv, cwd) ready for Bootstrap.launch()."""
     plat = plat or PlatformInfo.host().override(arch="arm64", os_name="linux")
     paths = home if isinstance(home, TrimCraftPaths) else TrimCraftPaths.resolve(
-        env={"TRIMCRAFT_HOME": str(home)})
+        env={**os.environ, "TRIMCRAFT_HOME": str(home)})
     inst = load_instance(paths.home, instance_name)
+    game_dir = Path(inst.game_dir) if inst.game_dir else instance_dir(paths.home, instance_name) / "game"
+    if not game_dir.is_absolute():
+        # Older records written with a relative home already include the
+        # instances prefix. Plain relative gameDirs are under instances/.
+        if "instances" in game_dir.parts:
+            game_dir = paths.instances.joinpath(*game_dir.parts[game_dir.parts.index("instances") + 1:])
+        else:
+            game_dir = paths.instances / game_dir
     try:
         ver = resolve_version_cached(paths.cache, inst.mc_version)
-    except (FileNotFoundError, KeyError, ValueError):
-        ver = resolve_version(inst.mc_version)
-    major = major_for(ver.java_component, ver.java_major)
-    java_exe = find_java(major, [paths.runtimes, Path("/opt")]) \
-        if major else None
-    dest = str(java_exe) if java_exe else \
-        str(paths.runtimes / runtime_dir_name(major) / "bin" / "java")
-    backend = suggested_graphics_backend(inst.mc_version)
+    except FileNotFoundError as exc:
+        print(f"trimcraft: missing version metadata at {exc.filename}", file=sys.stderr)
+        raise RuntimeError(f"Missing metadata for {inst.mc_version}. "
+                           "Select that version in Downloads to repair it.") from exc
+
+    major = major_for(ver.java_component, ver.java_major) or 8
+    java_exe = find_java(major, [paths.runtimes, Path("/opt")])
+    if preflight and java_exe is not None and not os.access(java_exe, os.X_OK):
+        raise RuntimeError(f"Java {major} at {java_exe} is unusable. Install it from the Java tab.")
+    java8_squashfs = None
+    dest = java_exe or paths.runtimes / runtime_dir_name(major) / "bin" / "java"
+    config = parse_config_file(paths.home / "trimcraft.conf")
+    backend = paths.graphics_backend_for(config=config) or suggested_graphics_backend(inst.mc_version)
     plan = build_bootstrap_plan(paths, backend=backend)
+    if preflight:
+        if not paths.weston_squashfs or not paths.weston_squashfs.is_file():
+            raise RuntimeError(f"Weston squashfs missing. Check {paths.libs}.")
+        if not ver.main_class:
+            raise RuntimeError(f"{ver.id} metadata has no main class.")
+        check_game_files(ver, paths.cache, plat)
+
     # FPS counter overlay (Crusty backend): env or trimcraft.conf FPS_COUNTER=1
-    import os as _os2
-    _fps = _os2.environ.get("TRIMCRAFT_FPS") or \
-        parse_config_file(paths.home / "trimcraft.conf").get("FPS_COUNTER", "")
+    _fps = os.environ.get("TRIMCRAFT_FPS") or config.get("FPS_COUNTER", "")
     if _fps == "1":
         plan.env["CRUSTY_FPS"] = "1"
     natives_dir = str(paths.home / "natives")
@@ -131,40 +154,35 @@ def build_launch(home, instance_name: str, plat=None):
         for _cand in (paths.cache / "versions" / _base / "natives-linux-arm64",
                       paths.cache / "versions" / "1.7.10" / "natives-linux-arm64",
                       paths.cache / "versions" / _base / "natives"):
-            if _cand.is_dir():
+            if any(_cand.glob("liblwjgl*.so")):
                 natives_dir = str(_cand)
                 break
-    if major == 8:
+    if major == 8 and java_exe is None:
         # Java 8 runtime ships as a squashfs (device-verified path);
         # mount it at runtimes/jre8 for this launch.
-        _sq = None
-        for _c in (paths.libs / "zulu8.86.0.25-ca-jdk8.0.452-linux.squashfs",
-                   Path("/mnt/mmc/MUOS/PortMaster/libs/"
-                        "zulu8.86.0.25-ca-jdk8.0.452-linux.squashfs")):
-            if _c.is_file():
-                _sq = _c
-                break
-        if _sq is not None:
+        java8_squashfs = find_java8_squashfs(paths.libs)
+        if java8_squashfs is not None:
             _dest = paths.runtimes / "jre8"
-            _dest.mkdir(parents=True, exist_ok=True)
             plan.mounts.append(MountStep(
-                argv=["mount", "-o", "loop,ro", str(_sq), str(_dest)],
+                argv=["mount", "-o", "loop,ro", str(java8_squashfs), str(_dest)],
                 cleanup_argv=["umount", str(_dest)],
                 description=f"java8 runtime squashfs -> {_dest}"))
         else:
-            plan.warnings.append("zulu8 squashfs not found; "
-                                 "jre8/bin/java may be missing")
+            plan.warnings.append("Java 8 squashfs missing")
+    if preflight and java_exe is None and java8_squashfs is None:
+        raise RuntimeError(f"Java {major} missing. Open the Java tab to download it.")
+    if preflight and not ver.is_modern and not any(
+            Path(natives_dir).glob("liblwjgl*.so")):
+        raise RuntimeError("Legacy ARM64 LWJGL missing. Install the patched 1.7.10/1.12.2 natives.")
     # Dynamic CDS (Java 25): first run archives at exit, later runs load.
     # Archive is per-instance (classpath/java path must stay stable).
-    from .instances import instance_dir as _inst_dir
-    import os as _os
-    _cds = _inst_dir(paths.home, instance_name) / "appcds.jsa"
+    _cds = instance_dir(paths.home, instance_name) / "appcds.jsa"
     # CDS is OPT-IN (TRIMCRAFT_CDS=1): an ArchiveClassesAtExit run spun
     # at 100% CPU with 3 threads/42MB RSS on device (04:20 run). Shared
     # archive reuse is only enabled after a verified generation run.
-    if _os.environ.get("TRIMCRAFT_CDS") == "1" and _cds.is_file():
+    if major >= 17 and os.environ.get("TRIMCRAFT_CDS") == "1" and _cds.is_file():
         _cds_args = [f"-XX:SharedArchiveFile={_cds}"]
-    elif _os.environ.get("TRIMCRAFT_CDS") == "1":
+    elif major >= 17 and os.environ.get("TRIMCRAFT_CDS") == "1":
         _cds_args = [f"-XX:ArchiveClassesAtExit={_cds}"]
     else:
         _cds_args = []
@@ -173,21 +191,21 @@ def build_launch(home, instance_name: str, plat=None):
     # UnsupportedClassVersionError). Gated on major>=25 + file present.
     _agent_args = []
     _agent_jar = paths.home / "patch" / "agent.jar"
-    if major and major >= 25 and _agent_jar.is_file() and \
-            _os.environ.get("TRIMCRAFT_NO_AGENT") != "1":
+    if ver.id == "26.4.1" and major >= 25 and _agent_jar.is_file() and \
+            os.environ.get("TRIMCRAFT_AGENT") == "1" and \
+            os.environ.get("TRIMCRAFT_NO_AGENT") != "1":
         _agent_args = [f"-javaagent:{_agent_jar}"]
     _features = {"has_custom_resolution": True}
     _extra_game = []
-    _quickplay = ""
-    if getattr(inst, "server", "") and ver.is_modern:
+    if inst.server and ver.is_modern and parse_version_tuple(ver.id) >= (1, 20):
         # Pass ONLY --quickPlayMultiplayer as extra arg. Do NOT enable
         # has_quick_plays_support: that also emits --quickPlayPath with
         # an empty value -> jopt-simple fatal crash at startup.
         _extra_game = ["--quickPlayMultiplayer", inst.server]
-        _quickplay = inst.server
     cmd = build_command(ver, LaunchOptions(
-        java_exe=dest, game_dir=inst.game_dir, cache_root=str(paths.cache),
-        auth=_select_auth(paths, inst, ver.is_modern), width=inst.width,
+        java_exe=str(dest), game_dir=str(game_dir), cache_root=str(paths.cache),
+        auth=_select_auth(paths, inst, ver.is_modern) if preflight else offline_profile(inst.username),
+        width=inst.width,
         height=inst.height, jvm_profile=inst.jvm_profile,
         graphics_backend=backend, graphics_lib_dir=str(paths.libgl_dir),
         natives_dir=natives_dir, features=_features,
@@ -198,31 +216,66 @@ def build_launch(home, instance_name: str, plat=None):
     # Device launch: westonwrap renders via Crusty/Core4ES (or GL4ES).
     # westonwrap evals trailing args as the user command, so inner env
     # assignments must precede the command (proven .start-script form).
-    # run26.sh keeps an X client connected so Xwayland stays alive.
+    # The game supervisor keeps Xwayland connected for the JVM lifetime.
     # TRIMCRAFT_WRAPPER=mini selects the Python MiniWeston replacement
     # (launcher/westonmini.py); inner env vars then go through plan.env.
-    java_home = str(Path(dest).parent.parent)
+    java_home = str(dest.parent.parent)
     run26 = str(paths.home / "scripts" / "run26.sh")
-    if _os.environ.get("TRIMCRAFT_WRAPPER") == "mini":
+    plan.env["TRIMCRAFT_PYTHON"] = sys.executable
+    plan.env["PYTHONPATH"] = str(paths.home)
+    if os.environ.get("TRIMCRAFT_WRAPPER") == "mini":
         plan.env["PATH"] = f"{java_home}/bin:/usr/bin:/bin"
         plan.env["JAVA_HOME"] = java_home
         plan.env["WAYLAND_DISPLAY"] = ""
         plan.env["TRIMCRAFT_WRAPPER"] = "mini"
         plan.env["TRIMCRAFT_GFXMODE"] = backend or ""
-        argv = ["bash", run26] + cmd.argv
+        argv = ["sh", run26] + cmd.argv
     else:
         wrap = [str(paths.weston_mount / "westonwrap.sh"),
                 "headless", "noop", "kiosk", backend or "",
                 f"PATH={java_home}/bin:/usr/bin:/bin",
                 f"JAVA_HOME={java_home}",
                 "WAYLAND_DISPLAY=",
-                "bash", run26]
-        argv = wrap + cmd.argv
+                "sh", run26]
+        argv = wrap[:5] + [shlex.quote(arg) for arg in wrap[5:] + cmd.argv]
     # Cwd is the instance dir: Core4ES shadercache/ is cwd-relative and
     # must persist between runs (see docs/GRAPHICS_2641.md).
-    from .instances import instance_dir
     cwd = str(instance_dir(paths.home, instance_name))
+    if preflight:
+        if not Path(run26).is_file():
+            raise RuntimeError(f"Game supervisor entry script missing at {run26}.")
+        initialize_options(game_dir, inst.jvm_profile, ver.id,
+                           client_jar=paths.cache / "versions" / ver.id / f"{ver.id}.jar")
     return Bootstrap(plan), argv, cwd
+
+
+def _launch(paths, instance, splash) -> int:
+    with open("/tmp/trimcraft-launch.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Another TrimCraft game is already starting or running.") from exc
+        splash.show("Checking installation...")
+        boot, cmd_argv, cwd = build_launch(paths, instance, preflight=True)
+        install_signal_handlers(boot)
+        try:
+            for warning in boot.plan.warnings:
+                print(f"trimcraft: {warning}", file=sys.stderr)
+            for sub in ("java", "jna", "lwjgl", "netty"):
+                (paths.home / "natives" / sub).mkdir(parents=True, exist_ok=True)
+            for step in boot.plan.mounts:
+                splash.show(step.description or "Preparing...")
+                boot.mount_step(step)
+            splash.show("Launching Minecraft...")
+            splash.close()
+            if boot.plan.env.get("TRIMCRAFT_WRAPPER") == "mini":
+                return boot.launch_mini(
+                    cmd_argv, cwd=cwd, weston_dir=str(paths.weston_mount),
+                    gfxmode=boot.plan.env.get("TRIMCRAFT_GFXMODE", ""),
+                    skip_mount=True)
+            return boot.launch(cmd_argv, cwd=cwd, skip_mount=True)
+        finally:
+            boot.cleanup()
 
 
 def main(argv=None) -> int:
@@ -233,57 +286,47 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true",
                     help="print plan + argv, do not mount or launch")
     args = ap.parse_args(argv)
-    home = args.home or __import__("os").environ.get("TRIMCRAFT_HOME")
-    paths = TrimCraftPaths.resolve(
-        env={"TRIMCRAFT_HOME": home} if home else None)
-    boot, cmd_argv, cwd = build_launch(paths, args.instance)
+    env = dict(os.environ)
+    if args.home:
+        env["TRIMCRAFT_HOME"] = args.home
+    paths = TrimCraftPaths.resolve(env=env)
     if args.dry_run:
+        try:
+            boot, cmd_argv, cwd = build_launch(paths, args.instance)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"trimcraft: {exc}", file=sys.stderr)
+            return 1
         for step in boot.plan.mounts:
-            print("mount:", " ".join(step.argv))
+            print("mount:", shlex.join(step.argv))
         for pre in boot.plan.pre_launch:
-            print("prelaunch:", " ".join(pre.argv))
-        for w in boot.plan.warnings:
-            print("# warning:", w)
+            print("prelaunch:", shlex.join(pre.argv))
+        for warning in boot.plan.warnings:
+            print("# warning:", warning)
         print("cwd:", cwd)
-        print(" ".join(cmd_argv))
+        print(shlex.join(cmd_argv))
         return 0
-    install_signal_handlers(boot)
-    Path(cwd).mkdir(parents=True, exist_ok=True)
-    for sub in ("java", "jna", "lwjgl", "netty"):
-        (paths.home / "natives" / sub).mkdir(parents=True, exist_ok=True)
-    # Loading splash during bootstrap; closes before westonwrap/game
-    # takes the display (sequential, no SDL window overlap).
+
     from .loading import SplashScreen
-    splash = SplashScreen()
-    try:
-        for step in boot.plan.mounts:
-            splash.show(step.description or "Preparing...")
-            boot.mount_step(step)
-        for pre in boot.plan.pre_launch:
-            splash.show(pre.description or "Preparing...")
-        splash.wait_minimum()
-        splash.show("Launching Minecraft...")
-    finally:
-        splash.close()
-    if boot.plan.env.get("TRIMCRAFT_WRAPPER") == "mini":
-        rc = boot.launch_mini(
-            cmd_argv, cwd=cwd, weston_dir=str(paths.weston_mount),
-            gfxmode=boot.plan.env.get("TRIMCRAFT_GFXMODE", ""),
-            skip_mount=True)
-    else:
-        rc = boot.launch(cmd_argv, cwd=cwd, skip_mount=True)
+    status = ""
+    with SplashScreen() as splash:
+        try:
+            rc = _launch(paths, args.instance, splash)
+            if rc == 124:
+                status = "Xwayland did not become ready. Check the WestonPack setup."
+            elif rc:
+                status = f"Minecraft exited ({rc}). Check the game logs."
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            rc = 1
+            status = str(exc)
+    if status:
+        print(f"trimcraft: {status}", file=sys.stderr)
     _clear_framebuffer()
-    # Return-to-UI loop: Play set TRIMCRAFT_RETURN_TO_UI; after the
-    # game exits (normally, crash, or Start+Select), re-exec the UI
-    # instead of dropping to the frontend. The user then closes
-    # TrimCraft from the UI (B / Exit row) -> clean frontend return.
-    import os as _os
-    if _os.environ.get("TRIMCRAFT_RETURN_TO_UI") == "1":
-        _os.chdir(str(paths.home))
-        _os.execvpe(sys.executable,
-                    [sys.executable, "-m", "launcher.ui"],
-                    _os.environ)
-    return rc
+    if env.get("TRIMCRAFT_RETURN_TO_UI") == "1":
+        os.chdir(paths.home)
+        env["TRIMCRAFT_HOME"] = str(paths.home)
+        env["TRIMCRAFT_LAUNCH_STATUS"] = status
+        os.execvpe(sys.executable, [sys.executable, "-m", "launcher.ui", "--fullscreen"], env)
+    return rc if rc >= 0 else 128 - rc
 
 
 if __name__ == "__main__":

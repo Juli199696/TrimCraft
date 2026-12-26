@@ -83,6 +83,15 @@ class AuthError(RuntimeError):
     """Any auth-chain failure; message is safe to show/log (no secrets)."""
 
 
+def _xsts_error(code) -> AuthError:
+    hints = {2148916233: "Create an Xbox profile for this Microsoft account.",
+             2148916235: "Xbox Live is unavailable in this account region.",
+             2148916236: "The Xbox account requires age verification.",
+             2148916237: "The Xbox account requires age verification.",
+             2148916238: "Check Xbox family settings for this child account."}
+    return AuthError(f"Xbox sign-in failed ({code}). {hints.get(code, '')}".strip())
+
+
 class ClientIdMissingError(AuthError):
     def __init__(self):
         super().__init__(
@@ -193,11 +202,13 @@ class AccountStore:
         path = self._path_for(key)
         fd, tmp = tempfile.mkstemp(dir=self.directory, prefix=".tmp-", suffix=".json")
         try:
-            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                try:
+                    os.fchmod(fh.fileno(), 0o600)
+                except OSError:
+                    pass
                 json.dump(account.to_dict(), fh, indent=1)
             os.replace(tmp, path)
-            os.chmod(path, 0o600)
         except BaseException:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -232,15 +243,35 @@ class AccountStore:
                     with open(os.path.join(self.directory, name),
                               "r", encoding="utf-8") as fh:
                         out.append(Account.from_dict(json.load(fh)))
-                except (OSError, ValueError):
+                except (OSError, ValueError, TypeError, AttributeError):
                     continue
         return out
+
+    def active_key(self) -> str | None:
+        try:
+            with open(os.path.join(self.directory, ".active"), encoding="utf-8") as handle:
+                return handle.read().strip()
+        except FileNotFoundError:
+            return None
+
+    def select(self, key: str) -> None:
+        self._ensure_dir()
+        fd, temp = tempfile.mkstemp(dir=self.directory, prefix=".active-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(key + "\n")
+            os.replace(temp, os.path.join(self.directory, ".active"))
+        finally:
+            if os.path.exists(temp):
+                os.unlink(temp)
 
     def remove(self, key: str) -> bool:
         path = self._path_for(key)
         if os.path.isfile(path):
             os.unlink(path)
-            log.info("auth: removed account %s", re.sub(r"[^A-Za-z0-9_.-]", "_", key))
+            if self.active_key() == key:
+                self.select("offline")
+            log.info("auth: removed saved account")
             return True
         return False
 
@@ -265,9 +296,15 @@ class AuthClient:
                               data=data, json_body=json_body, timeout=self.timeout)
         log.info("auth: %s <- HTTP %d", step, resp.status)
         if resp.status >= 400:
+            if url == MC_LOGIN_URL and resp.status == 403:
+                raise AuthError("Minecraft Services rejected this app (403). Verify Minecraft launcher approval.")
+            xerr = (resp.body or {}).get("XErr")
+            if url == XSTS_AUTH_URL and isinstance(xerr, int):
+                raise _xsts_error(xerr)
             err = (resp.body or {}).get("error", "") or "http_error"
             # OAuth error codes are safe; full bodies are not logged.
-            raise AuthError(f"{step} failed: HTTP {resp.status} ({err})")
+            code = err if isinstance(err, str) and re.fullmatch(r"[a-zA-Z0-9_]+", err) else "http_error"
+            raise AuthError(f"{step} failed: HTTP {resp.status} ({code})")
         return resp.body or {}
 
     def _get(self, url, step, token):
@@ -277,9 +314,9 @@ class AuthClient:
                               timeout=self.timeout)
         log.info("auth: %s <- HTTP %d", step, resp.status)
         if resp.status >= 400:
-            err = (resp.body or {}).get("errorMessage", "") or \
-                  (resp.body or {}).get("error", "") or "http_error"
-            raise AuthError(f"{step} failed: HTTP {resp.status} ({redact(str(err))})")
+            if url == MC_PROFILE_URL and resp.status == 404:
+                raise AuthError("No Minecraft Java profile found. Check the account and create a Java profile.")
+            raise AuthError(f"{step} failed: HTTP {resp.status}")
         return resp.body or {}
 
     # -- step 1: device code ------------------------------------------------
@@ -289,8 +326,8 @@ class AuthClient:
         try:
             return DeviceCode(
                 device_code=body["device_code"], user_code=body["user_code"],
-                verification_url=body.get("verification_url",
-                                          "https://www.microsoft.com/link"),
+                verification_url=(body.get("verification_uri") or body.get("verification_url")
+                                  or "https://www.microsoft.com/link"),
                 expires_in=int(body.get("expires_in", 900)),
                 interval=int(body.get("interval", 5)))
         except KeyError as exc:
@@ -365,11 +402,7 @@ class AuthClient:
             "TokenType": "JWT"})
         xerr = body.get("XErr")
         if xerr is not None:
-            hints = {2148916233: "Xbox account lacks a profile (create one at xbox.com)",
-                     2148916236: "Xbox account under 18 needs adult consent",
-                     2148916238: "Xbox account is a child account (family settings block sign-in)"}
-            raise AuthError(f"xsts authorize failed: XErr {xerr} "
-                            f"({hints.get(xerr, 'see xboxlive docs')})")
+            raise _xsts_error(xerr)
         token = body.get("Token")
         if not token:
             raise AuthError("xsts authorize: no Token in response")
@@ -409,6 +442,8 @@ class AuthClient:
         profile = self.fetch_profile(account.mc_access_token)
         account.profile_id = str(profile.get("id", ""))
         account.profile_name = str(profile.get("name", ""))
+        if not re.fullmatch(r"[a-fA-F0-9]{32}", account.profile_id) or not account.profile_name:
+            raise AuthError("Minecraft Services returned an invalid Java profile.")
         account.entitlements = self.fetch_entitlements(account.mc_access_token)
         log.info("auth: sign-in chain complete (profile fetched: %s)",
                  bool(account.profile_id))

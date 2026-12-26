@@ -1,5 +1,13 @@
 # AUTHENTICATION — Microsoft account for Minecraft Java on muOS (TrimCraft)
 
+In TrimCraft, open **Accounts → Add Microsoft account** and enter the
+displayed code on the Microsoft page using a phone or PC. After sign-in,
+the Java profile is selected automatically. Press **A** on another saved
+profile to switch, select **Offline profile** to play offline, or press
+**Y** then **A** to remove a saved account. If Minecraft Services
+rejects the application with HTTP 403, check the authorization status of
+the configured client ID before retrying.
+
 Date: 2026-12-25. Tags: **[Src]** · **[Local]** · **[Speculation]**.
 **Hard rule from brief: never copy another launcher's client-id or tokens.** This doc describes architecture only.
 

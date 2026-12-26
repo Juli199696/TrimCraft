@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .models import Artifact, Library, PlatformInfo
+from .models import Artifact, Library, PlatformInfo, Version
 
 # Port-side replacements for legacy x86-only natives, keyed by
 # (group, artifact). Values are (classifier, local jar path or URL) supplied
@@ -85,12 +85,12 @@ def select_native_artifacts(lib: Library, plat: PlatformInfo,
         if art is None:
             return out
         c = lib.classifier or ""
-        if plat.arch == "arm64" and is_x86_classifier(c) and not allow_x86_on_arm64:
+        # Normal play does not enable the optional Tracy profiler. Mojang's
+        # Linux JTracy archive is not required on the handheld.
+        if (plat.os_name == "linux" and plat.arch == "arm64"
+                and (lib.group, lib.artifact) == ("com.mojang", "jtracy")):
             return out
-        # prefer exact arch-suffixed variant handled by rules+name; a plain
-        # natives-linux matches linux/* targets
-        if c in legacy_classifier_candidates(plat) or \
-                c.startswith(f"natives-{plat.os_name}"):
+        if c in legacy_classifier_candidates(plat):
             out.append(NativeSelection(art, lib, c))
         return out
 
@@ -133,6 +133,30 @@ def select_native_artifacts(lib: Library, plat: PlatformInfo,
                 out.append(NativeSelection(Artifact.from_dict(classifiers[c]), lib, c))
                 return out
     return out
+
+
+def preferred_libraries(version: Version, plat: PlatformInfo) -> List[Library]:
+    """Prefer architecture-specific native jars over their generic siblings."""
+    libraries = version.allowed_libraries(plat)
+    candidates = legacy_classifier_candidates(plat)
+    if plat.os_name != "linux" or plat.arch not in {"arm64", "x86_64"}:
+        return libraries
+    explicit = {(lib.group, lib.artifact, lib.version) for lib in libraries
+                if lib.classifier in candidates and lib.classifier != "natives-linux"}
+    return [lib for lib in libraries
+            if lib.classifier != "natives-linux" or
+            (lib.group, lib.artifact, lib.version) not in explicit]
+
+
+def native_jar_supports(path: Path, expected_arch: str) -> bool:
+    """Check ELF headers in a Linux native jar without extracting it."""
+    with zipfile.ZipFile(path) as jar:
+        for info in jar.infolist():
+            if ".so" in info.filename.rsplit("/", 1)[-1]:
+                with jar.open(info) as lib:
+                    if elf_machine(lib.read(20)) == expected_arch:
+                        return True
+    return False
 
 
 ELF_MACHINES = {3: "x86", 62: "x86_64", 183: "arm64", 40: "arm"}

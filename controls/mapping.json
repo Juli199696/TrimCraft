@@ -1,5 +1,5 @@
 {
-  "_comment": "TrimCraft controller mapping \u2014 PROBE-BASED DEFAULTS, UNVERIFIED ON DEVICE. SDL2 'mali' driver on TrimUI Smart Pro + muOS/PortMaster may report buttons/axes differently from standard SDL_GameController (Xbox-style) mapping below. MUST verify on device with a probe run (see docs/UI.md 'On-device probe checklist') and adjust this file there if needed. Button indices are SDL2 convention: 0=A(south) 1=B(east) 2=X(west) 3=Y(north) 4=L1 5=R1 6=L2 7=R2 11=DpadUp 12=DpadDown 13=DpadLeft 14=DpadRight. Namespace note: some builds swap A/B positions for the physical labels; if confirm/back feel swapped, swap 0<->1 here, do not change code.",
+  "_comment": "SDL GameController uses semantic button indices. Raw SDL joystick and the built-in controller use their own mappings.",
   "keyboard": {
     "confirm": [
       "return",
@@ -48,13 +48,13 @@
     "back": 1,
     "context": 2,
     "options": 3,
-    "tabL": 4,
-    "tabR": 5,
+    "tabL": 9,
+    "tabR": 10,
     "up": 11,
     "down": 12,
     "left": 13,
     "right": 14,
-    "quit": 10
+    "quit": 5
   },
   "hat": {
     "up": 1,
@@ -70,10 +70,9 @@
     "axes": {
       "x": 0,
       "y": 1
-    },
-    "invert_y": true
+    }
   },
-  "_comment_evdev": "PROBE-VERIFIED on device 2026-12-26 via /dev/input/event3 capture. SDL_GameController has NO mapping for 'TRIMUI Smart Pro Controller' (open fails), so UI falls back to evdev (see launcher/ui.py run_sdl_loop). Codes: 304=A(confirm) 305=B(back) 307=Y(options) 308=X(context) 310=L1 311=R1 312=L2 313=R2 314=Select 315=Start (312-315 inferred standard kernel codes). Hat axes 16/17 = D-pad. Axes 0/1 = left stick.",
+  "_comment_evdev": "The TrimUI controller node is discovered by name. Its calibrated left Y axis is inverted. D-pad hat axes are independent.",
   "evdev": {
     "304": "confirm",
     "305": "back",
@@ -91,9 +90,17 @@
       0,
       1
     ],
-    "316": "quit (MENU button: game->launcher, launcher->frontend)",
-    "158": "quit (HOME button)"
+    "316": "quit",
+    "158": "quit",
+    "invert_y": true
   },
-  "_comment_official_sdl": "muOS sets SDL_GAMECONTROLLERCONFIG='03000000000000000000000001000000,TRIMUI Smart Pro Controller,x:b2,a:b0,b:b1,y:b3,back:b8,guide:b10,start:b9,dpleft:h0.8,dpdown:h0.4,dpright:h0.2,dpup:h0.1,leftshoulder:b4,lefttrigger:b6,rightshoulder:b5,...' (seen in westonwrap env dump). Raw SDL joystick indices: A0 B1 X2 Y3 LB4 RB5 LT6 RT7(?), Back8 Start9 Guide10, D-pad = hat. Our evdev codes map equivalently.",
-  "_comment_invert_y": "Device-verified 2026-12-26: LEFTY axis is inverted on TrimUI (up gesture reports +Y). flip via stick.invert_y."
+  "joystick_buttons": {
+    "confirm": 0,
+    "back": 1,
+    "context": 2,
+    "options": 3,
+    "tabL": 4,
+    "tabR": 5,
+    "quit": 10
+  }
 }

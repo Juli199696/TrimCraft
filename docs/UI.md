@@ -1,13 +1,7 @@
-# TrimCraft HANDHELD UI — design notes (prototype)
+# TrimCraft handheld UI
 
-Hardware/target: **TrimUI Smart Pro, 1280×720, muOS native app** (no
-PortMaster), Python at `/opt/python` on device (SDL2 via pygame if present;
-custom `mali` SDL2 `/usr/lib64/libSDL2.so`), 1 GB RAM. A LOVE-based launcher
-exists on-device today (`/mnt/mmc/ports/minecraftjava/minecraft-launcher/main.lua`,
-host copy `/tmp/opencode/device-port/minecraft-launcher/main.lua`); its
-instance labels and runtime names are reused below as stub data. Its relevant
-lessons: fullscreen SDL surface, gamepad `a` = confirm, instance list =
-which `*.start` files exist, runtimes checked before showing the menu.
+The launcher targets the TrimUI Smart Pro running muOS. It uses
+pygame when available and can run directly against SDL2 and SDL2_ttf.
 
 ## Install layout (native muOS app — no PortMaster)
 
@@ -16,29 +10,24 @@ copy  trimcraft/          ->  /mnt/mmc/TrimCraft/            (TRIMCRAFT_HOME)
 copy/link TrimCraft.sh    ->  /mnt/mmc/ROMS/Ports/TrimCraft.sh
 ```
 
-`TrimCraft.sh` (`#!/bin/bash`, `set -u` — full `set -euo pipefail` is avoided
-because muOS shells/probes should not abort on a benign failed optional
-lookup): resolves its own real directory (following symlinks), locates
-`TRIMCRAFT_HOME` (env override → script dir → `../../TrimCraft` relative to
-`ROMS/Ports/` → `/mnt/mmc/TrimCraft`), finds python3
-(`/opt/python/bin/python3` first, then `PATH`), exports `TRIMCRAFT_HOME`,
-and **`exec`s** `python3 -m launcher.ui`. Because it execs, there is no
-leftover shell; when the UI (or the game it execs into) exits, control
-returns cleanly to the muOS frontend with no TrimCraft-owned processes left
-running. Weston mount/cleanup and PortMaster-style runtime handling are
-explicitly **not** TrimCraft.sh's job — the core-side bootstrap owns those.
+`TrimCraft.sh` follows symlinks to locate the application. It honors
+`TRIMCRAFT_HOME`, then looks in `/opt/trimcraft`, the script directory,
+and the SD card's `TrimCraft` directory. It uses `TRIMCRAFT_PYTHON`
+when set, otherwise it prefers `/opt/python/bin/python3` over `PATH`.
 
-No `control.txt`, no harbourmaster/port.json, no PortMaster preamble.
+The entry script pauses the muOS frontend and runs the fullscreen UI
+in a child process. The shell resumes the frontend when the UI exits.
+The launcher bootstraps Weston and the Java runtime when starting a game.
 
 ## Screens (tab order, shoulders switch)
 
-| # | Tab | Content (prototype stub data) | A confirm | X context | Y options |
+| # | Tab | Content | A confirm | X context | Y options |
 |---|-----|-------------------------------|-----------|-----------|-----------|
-| 0 | Home/Play | Instances (Vanilla/Forge 1.7.10, 1.12.2, Vanilla 26.4.1 — from LOVE `fileMappings`) + Exit | Play (handoff, see below) | Instance info | Options stub |
-| 1 | Instances | Same instances with keys (`vanilla-1.12.2`…) | Play | edit/rename/delete (planned) | stub |
-| 2 | Downloads | Download jobs with progress bars; ticks while active | Pause/Resume | — | — |
+| 0 | Home/Play | Installed instance profiles and Exit | Play (handoff, see below) | Instance info | Options stub |
+| 1 | Instances | Installed instance profiles and their keys | Play | edit/rename/delete (planned) | stub |
+| 2 | Downloads | Java Edition version picker and download progress | Install or play selected version | Refresh list | Verify and repair files |
 | 3 | Mods | `[x]/[ ]` mod toggles | Enable/Disable | — | — |
-| 4 | Java | Runtimes from LOVE `runtimes.txt`/`port.json` (zulu8, zulu17, weston) | Details | — | — |
+| 4 | Java | ARM64 Java runtimes | Download missing runtime or show location | — | — |
 | 5 | Accounts | Saved accounts; “+ Add Microsoft account”; approval-pending notice when unconfigured | Add sign-in (device-code screen) / select account | — | Remove (arm → press A again) |
 | 6 | Settings | Music/SFX toggles, glyph mode, stick repeat note, confirm-button probe note | Toggle/change | — | — |
 | 7 | Diagnostics | “Run diagnostics now”, About | Run → redacted `diagnostics.txt` via `launcher/diagnostics.py` | — | — |
@@ -58,25 +47,59 @@ Layout: logical **1280×720** everywhere; `PygameRenderer` letterboxes/scales
 
 ## Controls
 
-Abstract actions (`launcher/controller.py`): `confirm back context options
-tabL tabR up down left right`. Screens never see key codes.
+| Action | TrimUI Smart Pro | Keyboard |
+|--------|------------------|----------|
+| Confirm | A | Return / Space |
+| Back | B | Esc / Backspace |
+| Context / Options | X / Y | X / Y |
+| Previous / Next tab | L1 / R1 | Tab or Q / E |
+| Move and adjust | D-pad or left stick | Arrows / WASD |
+| Exit launcher | MENU | F4 |
 
-| Action | Gamepad (SDL default*) | Keyboard fallback |
-|--------|------------------------|-------------------|
-| confirm | button 0 (A/south) | Return / Space |
-| back | button 1 (B/east) | Esc / Backspace |
-| context | button 2 (X/west) | X |
-| options | button 3 (Y/north) | Y |
-| tabL / tabR | L1 / R1 (buttons 4/5) | Tab or Q / E |
-| up/down/left/right | D-pad (11–14) or hat, left stick (deadzone 0.5, 350 ms initial delay, 120 ms repeat) | Arrows / WASD |
+Hold a direction to repeat. The selected row stays visible on long
+lists. The built-in pad is discovered by name through Linux input
+devices. SDL controller and keyboard support provide fallback input.
+Button and stick settings live in `controls/mapping.json`.
 
-\* **Unverified probe assumption.** Defaults in `controls/mapping.json` are
-standard SDL2/Xbox-style indices. The TrimUI `mali` SDL2 driver under muOS
-may report differently (incl. A/B physical positions). On device: run the
-UI, press each button, confirm the footer action matches; if A/B are swapped
-swap `0↔1` in `controls/mapping.json` — a data change, never code. Remapping
-file is looked up at `trimcraft/controls/mapping.json`; missing file →
-built-in defaults.
+## In-game controls and text entry
+
+The left stick walks. The right stick looks around and moves the mouse
+in Minecraft menus. R2 clicks or attacks, L2 uses or places, L1/R1
+change the hotbar slot, A jumps, X opens inventory, Y opens chat and
+Start pauses. Hold Select with L2 to sprint or R2 to crouch. MENU or
+Start+Select returns to TrimCraft.
+
+1. Open chat with Y, or point at a Minecraft text field and click it
+   with R2.
+2. Hold Select and tap Y for general typing. For a server address,
+   hold Select and tap X instead. Release Select to type.
+3. D-pad up/down cycles the character in the Minecraft text field.
+   Right or A advances to the next character, left or B goes back,
+   and X toggles case in general typing mode.
+4. Start sends Enter and closes typing mode. Select cancels the entry.
+   To select existing text before opening typing mode, use
+   Select+D-pad Left.
+
+These bindings use `controls/minecraft.gptk` and gptokeyb2's text input
+engine. See the [gptokeyb2 state and text input documentation](https://github.com/PortsMaster/gptokeyb2/blob/master/ADVANCED_USAGE.md).
+
+## Controller troubleshooting
+
+The menu can read the built-in controller through evdev, SDL
+GameController or raw SDL joystick. SDL remains available when the evdev
+device opens but stays silent. The input mapper filters duplicate actions
+reported by more than one path.
+
+For a short input trace on the handheld, run the Ports entry over SSH,
+press D-pad Down, move the left stick, and press R1 and A. The trace
+lists the evdev node it opened and the menu actions it received.
+
+```sh
+TRIMCRAFT_INPUT_DEBUG=1 bash /mnt/mmc/ROMS/Ports/TrimCraft.sh > /tmp/trimcraft-input.log 2>&1
+```
+
+If the built-in controller has an unusual device name, set
+`TRIMCRAFT_INPUT_DEVICE=/dev/input/eventN` to try its explicit evdev node.
 
 ## Handing off to the game (1 GB RAM rule)
 
@@ -88,13 +111,10 @@ Home A ──► renderer.close()   (pygame.quit())
         ──► os.execvpe(game_launcher)     # process image replaced
 ```
 
-`handoff_to_launch()` in `ui.py` enforces close-before-exec (the headless
-selftest asserts this exact order with an injected fake exec). After exec,
-the kernel has freed the Python/SDL footprint before Minecraft starts;
-when the game exits, muOS frontend regains control (TrimCraft.sh already
-exec’d, so there is no shell either). If a future core launcher runs the
-game via a script that returns, TrimCraft.sh/muOS re-launches the UI from
-the Ports menu as needed — the UI process itself never survives Play.
+`handoff_to_launch()` closes the renderer before replacing the UI
+process with the game launcher. After game shutdown and cleanup, the
+launcher opens TrimCraft again. To return to muOS, select **Exit
+TrimCraft** or press **MENU** from the launcher.
 
 ## Auth (`launcher/auth.py`) — summary
 
@@ -120,28 +140,15 @@ the Diagnostics screen and CLI: `python3 -m launcher.diagnostics --log …`.
 
 ## Running / verifying (host, no device, no display)
 
-Host finding (2026-12-25): Python 3.15, **pygame absent, `qrcode` absent** —
-hence the headless text renderer is the host path and pygame is guarded.
-
 ```sh
 cd trimcraft/
-python3 -m launcher.ui --headless-selftest   # tours all screens, exits 0
-python3 -m unittest discover -s tests -p "*_test.py" -v  # auth_test.py (mocked transport)
-# (the *_test.py pattern is needed because the file is named auth_test.py)
-python3 -m launcher.ui                       # prints one headless Home frame
-bash -n TrimCraft.sh                         # entry-script syntax check
+python3 -m launcher.ui --headless-selftest
+python3 -m unittest discover -s tests -t .
+python3 -m unittest tests.auth_test
+bash -n TrimCraft.sh
 ```
 
-On device (owner of device lane): install per layout above, ensure
-`/opt/python/bin/python3` + pygame/SDL2 availability, probe the mapping
-above, set `TRIMCRAFT_MS_CLIENT_ID` once the Azure app is approved, run
-`TrimCraft.sh -- --headless-selftest` equivalent via the shell if needed.
-
-## Blockers / open items
-
-- pygame presence on device `/opt/python` unverified (host: absent → headless).
-- Microsoft client-ID app approval pending (by design: clear error until set).
-- Button/axis mapping probe-based defaults until verified on the real pad.
-- Stub data (instances/mods/downloads/runtimes/accounts) awaits the core
-  launcher’s real providers; interfaces (`TrimCraftApp` constructor args)
-  already accept injected data/hooks.
+On the handheld, check A/B, L1/R1, the D-pad and both sticks. In
+Minecraft, check mouse movement and click, movement, chat input, and
+return to TrimCraft via MENU. Both launcher control paths can be
+configured in `controls/mapping.json`.

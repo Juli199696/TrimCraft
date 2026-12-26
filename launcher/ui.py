@@ -40,11 +40,11 @@ import time
 from dataclasses import dataclass, field
 
 try:  # package-relative imports work for `python -m launcher.ui` and plain runs
-    from .controller import ControllerMapper, InputEvent
+    from .controller import ControllerMapper, DIRECTIONS, InputEvent, InputMux, TrimuiInput
     from . import diagnostics as diagnostics_mod
 except ImportError:  # executed as a loose script inside launcher/
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from controller import ControllerMapper, InputEvent  # type: ignore
+    from controller import ControllerMapper, DIRECTIONS, InputEvent, InputMux, TrimuiInput  # type: ignore
     import diagnostics as diagnostics_mod  # type: ignore
 
 LOGICAL_W, LOGICAL_H = 1280, 720
@@ -109,6 +109,16 @@ class Frame:
     qr_lines: list[str] = field(default_factory=list)     # QR placeholder/matrix
     status: str = ""
 
+    def visible_rows(self, top: int):
+        footer_top = LOGICAL_H - 80
+        detail_height = len(self.qr_lines) * 24 + len(self.body_lines) * 36
+        if self.progress is not None:
+            detail_height += 32
+        count = max(1, (footer_top - top - detail_height) // 44)
+        first = min(max(0, self.selected - count + 1),
+                    max(0, len(self.rows) - count))
+        return enumerate(self.rows[first:first + count], start=first)
+
 
 class HeadlessTextRenderer:
     """Pure-stdlib text renderer: a 100x36 character frame. Always works."""
@@ -136,7 +146,7 @@ class HeadlessTextRenderer:
             lines.append("")
             lines.append(f"        {frame.big_text}")
             lines.append("")
-        for i, row in enumerate(frame.rows):
+        for i, row in frame.visible_rows(120):
             cursor = ">" if i == frame.selected else " "
             lines.append(f"  {cursor} {row}")
         if frame.qr_lines:
@@ -205,7 +215,7 @@ class PygameRenderer:
             surf.blit(self.big_font.render(frame.big_text, True, COLORS["accent"]),
                       (LOGICAL_W // 2 - self.big_font.size(frame.big_text)[0] // 2, y))
             y += 110
-        for i, row in enumerate(frame.rows):
+        for i, row in frame.visible_rows(y):
             if i == frame.selected:
                 pg.draw.rect(surf, COLORS["selected_bg"], (16, y - 4, LOGICAL_W - 32, 40))
             surf.blit(self.font.render(row, True, COLORS["text"]), (32, y))
@@ -244,6 +254,7 @@ class PygameRenderer:
 
 FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
     "/opt/muos/share/emulator/mreader/resources/fonts/DejaVuSans.ttf",
     "/opt/muos/share/emulator/mupen64plus/font.ttf",
     "/opt/muos/share/emulator/ppsspp/Roboto-Condensed.ttf",
@@ -261,7 +272,8 @@ class Sdl2Renderer:
         import ctypes
         self._ct = ctypes
         self.sdl = None
-        for libpath in ("/usr/lib/libSDL2.so", "libSDL2.so.0"):
+        for libpath in ("/usr/lib/libSDL2.so", "/usr/lib64/libSDL2.so",
+                        "libSDL2-2.0.so.0", "libSDL2.so.0"):
             try:
                 self.sdl = ctypes.CDLL(libpath)
                 break
@@ -269,8 +281,35 @@ class Sdl2Renderer:
                 continue
         if self.sdl is None:
             raise RuntimeError("libSDL2 not loadable")
-        self.ttf = ctypes.CDLL("/usr/lib/libSDL2_ttf.so")
+        for libpath in ("/usr/lib/libSDL2_ttf.so", "/usr/lib64/libSDL2_ttf.so",
+                        "libSDL2_ttf-2.0.so.0"):
+            try:
+                self.ttf = ctypes.CDLL(libpath)
+                break
+            except OSError:
+                continue
+        else:
+            raise RuntimeError("libSDL2_ttf not loadable")
+        self.window = self.renderer = self.controller = self.joystick = None
+        self.font = self.big_font = self.small_font = None
+        self.closed = False
+        self.frames_drawn = 0
         sdl = self.sdl
+        pointer = ctypes.c_void_p
+        for name in ("SDL_DestroyTexture", "SDL_FreeSurface", "SDL_DestroyWindow",
+                     "SDL_DestroyRenderer", "SDL_RenderPresent", "SDL_GameControllerClose"):
+            function = getattr(sdl, name)
+            function.argtypes = [pointer]
+            function.restype = None
+        sdl.SDL_RenderClear.argtypes = [pointer]
+        sdl.SDL_RenderFillRect.argtypes = [pointer, pointer]
+        sdl.SDL_SetRenderDrawColor.argtypes = [pointer] + [ctypes.c_uint8] * 4
+        sdl.SDL_RenderSetLogicalSize.argtypes = [pointer, ctypes.c_int, ctypes.c_int]
+        self.ttf.TTF_CloseFont.argtypes = [pointer]
+        self.ttf.TTF_CloseFont.restype = None
+        self.ttf.TTF_SizeUTF8.argtypes = [pointer, ctypes.c_char_p,
+                                         ctypes.POINTER(ctypes.c_int),
+                                         ctypes.POINTER(ctypes.c_int)]
         sdl.SDL_Init.argtypes = [ctypes.c_uint32]
         sdl.SDL_Init.restype = ctypes.c_int
         # VIDEO|JOYSTICK|GAMECONTROLLER, degrading gracefully (dummy
@@ -288,6 +327,7 @@ class Sdl2Renderer:
         flags = 0x1000 if fullscreen else 0  # SDL_WINDOW_FULLSCREEN_DESKTOP
         self.window = sdl.SDL_CreateWindow(b"TrimCraft", 0, 0, width, height, flags)
         if not self.window:
+            self.close()
             raise RuntimeError("SDL_CreateWindow failed")
         sdl.SDL_CreateRenderer.restype = ctypes.c_void_p
         sdl.SDL_CreateRenderer.argtypes = [ctypes.c_void_p, ctypes.c_int,
@@ -296,41 +336,53 @@ class Sdl2Renderer:
         if not self.renderer:
             self.renderer = sdl.SDL_CreateRenderer(self.window, -1, 0)
         if not self.renderer:
+            self.close()
             raise RuntimeError("SDL_CreateRenderer failed")
-        self.ttf.TTF_Init()
+        sdl.SDL_RenderSetLogicalSize(self.renderer, LOGICAL_W, LOGICAL_H)
+        if self.ttf.TTF_Init() != 0:
+            self.close()
+            raise RuntimeError("TTF_Init failed")
         self.ttf.TTF_OpenFont.restype = ctypes.c_void_p
         self.ttf.TTF_OpenFont.argtypes = [ctypes.c_char_p, ctypes.c_int]
-        self.ttf.TTF_RenderText_Blended.restype = ctypes.c_void_p
-        self.ttf.TTF_RenderText_Blended.argtypes = [ctypes.c_void_p,
-                                                    ctypes.c_char_p,
-                                                    _SDLColor]
+        self.ttf.TTF_RenderUTF8_Blended.restype = ctypes.c_void_p
+        self.ttf.TTF_RenderUTF8_Blended.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                                   _SDLColor]
         sdl.SDL_CreateTextureFromSurface.restype = ctypes.c_void_p
         sdl.SDL_CreateTextureFromSurface.argtypes = [ctypes.c_void_p,
                                                      ctypes.c_void_p]
         sdl.SDL_RenderCopy.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
                                        ctypes.c_void_p, ctypes.c_void_p]
-        font_path = next((p for p in FONT_CANDIDATES
-                          if os.path.isfile(p)), None)
-        if font_path is None and os.environ.get("TRIMCRAFT_FONT"):
-            font_path = os.environ["TRIMCRAFT_FONT"]
+        font_paths = (os.environ.get("TRIMCRAFT_FONT", ""), *FONT_CANDIDATES)
+        font_path = next((p for p in font_paths if os.path.isfile(p)), None)
         if font_path is None:
+            self.close()
             raise RuntimeError("no TTF font found on device")
         self.font = self.ttf.TTF_OpenFont(font_path.encode(), 28)
         self.big_font = self.ttf.TTF_OpenFont(font_path.encode(), 80)
         self.small_font = self.ttf.TTF_OpenFont(font_path.encode(), 20)
-        # game controller (first available)
-        self.controller = None
+        if not (self.font and self.big_font and self.small_font):
+            self.close()
+            raise RuntimeError(f"could not open TTF font {font_path}")
         sdl.SDL_GameControllerOpen.restype = ctypes.c_void_p
         sdl.SDL_GameControllerOpen.argtypes = [ctypes.c_int]
         sdl.SDL_NumJoysticks.restype = ctypes.c_int
-        for i in range(max(0, sdl.SDL_NumJoysticks())):
-            c = sdl.SDL_GameControllerOpen(i)
-            if c:
-                self.controller = c
+        sdl.SDL_JoystickOpen.argtypes = [ctypes.c_int]
+        sdl.SDL_JoystickOpen.restype = ctypes.c_void_p
+        sdl.SDL_JoystickClose.argtypes = [pointer]
+        sdl.SDL_JoystickClose.restype = None
+
+    def open_controller(self):
+        for index in range(self.sdl.SDL_NumJoysticks()):
+            controller = self.sdl.SDL_GameControllerOpen(index)
+            if controller:
+                self.controller = controller
+                return controller
+        for index in range(self.sdl.SDL_NumJoysticks()):
+            joystick = self.sdl.SDL_JoystickOpen(index)
+            if joystick:
+                self.joystick = joystick
                 break
-        self.closed = False
-        self.frames_drawn = 0
-        self._w, self._h = width, height
+        return None
 
     # -- helpers ---------------------------------------------------------
     def _color(self, rgb):
@@ -358,7 +410,7 @@ class Sdl2Renderer:
         if not text:
             return
         sdl = self.sdl
-        surf = self.ttf.TTF_RenderText_Blended(
+        surf = self.ttf.TTF_RenderUTF8_Blended(
             font, text.encode("utf-8", "replace"), self._color(rgb))
         if not surf:
             return
@@ -378,17 +430,8 @@ class Sdl2Renderer:
     # -- frame -----------------------------------------------------------
     def draw(self, frame: Frame) -> None:
         self.frames_drawn += 1
-        win_w, win_h = self._w, self._h
-        scale, off_x, off_y = compute_scale(win_w, win_h)
-        # Simplification: window is created fullscreen at logical size on
-        # device (1280x720), so scale==1/off==0 in practice; letterbox
-        # offsets are applied as a translation for other sizes.
         sdl = self.sdl
-        sdl.SDL_SetRenderDrawColor(self.renderer, 0, 0, 0, 255)
-        sdl.SDL_RenderClear(self.renderer)
-        self._fill(COLORS["bg"], self._rect(off_x, off_y,
-                                            LOGICAL_W * scale,
-                                            LOGICAL_H * scale))
+        self._fill(COLORS["bg"])
         x = 24
         for i, tab in enumerate(frame.tabs):
             col = COLORS["accent"] if i == frame.active_tab else COLORS["muted"]
@@ -402,7 +445,7 @@ class Sdl2Renderer:
             self._text(self.big_font, frame.big_text, COLORS["accent"],
                        LOGICAL_W // 2 - bw // 2, y)
             y += 110
-        for i, row in enumerate(frame.rows):
+        for i, row in frame.visible_rows(y):
             if i == frame.selected:
                 self._fill(COLORS["selected_bg"],
                            self._rect(16, y - 4, LOGICAL_W - 32, 40))
@@ -441,6 +484,8 @@ class Sdl2Renderer:
                     self.ttf.TTF_CloseFont(f)
             if getattr(self, "controller", None):
                 sdl.SDL_GameControllerClose(self.controller)
+            if self.joystick:
+                sdl.SDL_JoystickClose(self.joystick)
             if getattr(self, "renderer", None):
                 sdl.SDL_DestroyRenderer(self.renderer)
             if getattr(self, "window", None):
@@ -500,25 +545,8 @@ STUB_INSTANCES = [  # labels mirror the LOVE launcher's fileMappings
     ("vanilla-1.12.2", "Vanilla 1.12.2"), ("forge-1.12.2", "Forge 1.12.2"),
     ("vanilla-26.4.1", "Vanilla 26.4.1"),
 ]
-STUB_RUNTIMES = [  # mirrors minecraft-launcher/runtimes.txt + port.json
-    "zulu8.86.0.25-ca-jdk8.0.452-linux.squashfs (Java 8)",
-    "zulu17.54.21-ca-jre17.0.13-linux.squashfs (Java 17)",
-    "weston_pkg_0.2.squashfs (Weston)",
-]
 STUB_MODS = ["[x] appleskin-1.7.10.jar", "[ ] optifine-HD.jar",
              "[x] jei-1.12.2.jar"]
-
-
-@dataclass
-class DownloadJob:
-    label: str
-    progress: float = 0.0
-    active: bool = False
-    items: list = None          # List[DownloadItem] for this job (or None)
-    error: str = ""
-
-    def tick(self) -> None:
-        pass  # progress is driven by the download thread, not timers
 
 
 # --- screens ------------------------------------------------------------------
@@ -641,172 +669,153 @@ class InstancesScreen(ListScreen):
 
 
 class DownloadsScreen(ListScreen):
-    """Real download plan for the selected instance version.
-
-    Jobs are grouped (Client / Libraries / Natives / Assets) with
-    progress derived from on-disk SHA-1 validity in the shared cache.
-    Confirm starts downloading missing files in a daemon thread
-    (pause via the same button); Left/Right switches instance version.
-    Provider (device wiring in main) returns
-    (version_label, jobs, cache_root); switch(delta) changes version.
-    """
+    """Choose one version and install its complete client."""
 
     title = "Downloads"
+    groups = ("Releases", "Snapshots", "Classic", "Other", "Instances")
 
-    def __init__(self, provider=None, switch=None):
+    def __init__(self, provider=None, installer=None, instances=None):
         super().__init__()
         self.provider = provider
-        self.switch = switch
-        self.jobs = []
-        self.cache_root = None
-        self.version_label = ""
-        self._loaded = False
+        self.installer = installer
+        self.instances = instances if instances is not None else []
+        self.catalog = None
+        self.group = "Releases"
+        self._planning = None
+        self._plan_result = None
         self._thread = None
-        self._pause = None
-        self._refresh()
+        self._result = None
+        self._installing = None
+        self._progress = None
+        self._ready = {}
 
-    # -- data ------------------------------------------------------------
+    @property
+    def busy(self):
+        return self._thread is not None
+
     def _refresh(self):
-        if self.provider is None:
-            self.jobs = [DownloadJob(
-                "No download plan (device mode required)", 0.0)]
-            self._loaded = True
+        if self.provider is None or self._planning is not None or self.busy:
             return
-        try:
-            label, jobs, cache_root = self.provider()
-        except Exception as exc:
-            self.jobs = [DownloadJob(f"Plan unavailable: {exc}", 0.0)]
-            self._loaded = True
-            return
-        self.version_label = label or ""
-        self.cache_root = cache_root
-        self.jobs = jobs
-        self._loaded = True
-        self._recompute()
+        import threading
+        self.status = "Loading Minecraft versions..."
 
-    def _recompute(self):
-        try:
-            from .downloader import file_is_valid
-        except Exception:
-            return
-        for job in self.jobs:
-            items = job.items or []
-            if not items:
-                continue
-            total = sum(i.size or 0 for i in items) or len(items)
-            done = 0
-            for i in items:
-                if file_is_valid(i.dest, i.sha1, i.size):
-                    done += i.size or 1
-            job.progress = done / total if total else 1.0
+        def prepare():
+            try:
+                self._plan_result = self.provider()
+            except Exception:
+                self._plan_result = ([], "Version list unavailable. Press X to retry.")
+
+        self._planning = threading.Thread(target=prepare, daemon=True)
+        self._planning.start()
+
+    def choices(self):
+        return [choice for choice in self.catalog or [] if choice.group == self.group]
 
     def rows(self):
-        if not self._loaded:
+        if self.catalog is None:
             self._refresh()
-        out = []
-        for j in self.jobs:
-            state = ""
-            if j.error:
-                state = f"  ERROR {j.error[:24]}"
-            elif j.active:
-                state = "  downloading..."
-            elif j.progress >= 1.0:
-                state = "  complete"
-            elif self._thread is not None and self._thread.is_alive():
-                state = "  queued"
-            out.append(f"{j.label}  {progress_bar(j.progress, 18)}{state}")
-        return out
+        if self._installing:
+            return [self._installing.label]
+        return [choice.label for choice in self.choices()]
 
     def body_lines(self):
-        lines = []
-        if self.version_label:
-            lines.append(self.version_label)
-        if self.status:
-            lines.append(self.status)
-        return lines
+        return [self.group] if not self._installing else []
 
     def progress(self):
-        return self.jobs[self.selected].progress if self.jobs else None
+        return self._progress
 
     def hints(self):
-        return {"confirm": "Download missing", "left/right": "Version",
-                "back": "Back", "tabL": "Prev tab", "tabR": "Next tab"}
+        if self.busy:
+            return {"tabL": "Prev tab", "tabR": "Next tab"}
+        choices = self.choices()
+        ready = choices and choices[self.selected] in self._ready
+        return {"confirm": "Play" if ready else "Download", "left/right": "Release type",
+                "context": "Refresh versions", "options": "Verify files",
+                "tabL": "Prev tab", "tabR": "Next tab"}
 
     def tick(self):
+        if self._planning is not None and not self._planning.is_alive():
+            self._planning = None
+            self.catalog, self.status = self._plan_result
+            if not self.choices() and self.catalog:
+                self.group = self.catalog[0].group
+            self.selected = 0
         if self._thread is not None and not self._thread.is_alive():
             self._thread = None
-            self._recompute()
-            if all(j.progress >= 1.0 for j in self.jobs):
-                self.status = "Downloads complete."
-
-    # -- actions -----------------------------------------------------------
-    def activate(self, app):
-        if self.provider is None or not self.jobs:
-            self.status = "Downloads unavailable in this mode."
-            return
-        if self._thread is not None and self._thread.is_alive():
-            # pause toggle
-            if self._pause is not None and self._pause.is_set():
-                self._pause.clear()
-                self.status = "Downloads paused."
+            if isinstance(self._result, Exception):
+                self._ready.pop(self._installing, None)
+                self.status = f"Download failed: {self._result}"
+                print(f"TrimCraft: {self.status}", file=sys.stderr)
+                self._progress = None
             else:
-                self._pause.set()
-                self.status = "Downloads resumed."
-            return
-        missing = [j for j in self.jobs if j.progress < 1.0]
-        if not missing:
-            self._recompute()
-            self.status = "Everything already downloaded."
-            return
-        self._start_download(missing)
+                key, label = self._result
+                self._ready[self._installing] = (key, label)
+                if all(existing != key for existing, _ in self.instances):
+                    self.instances.append((key, label))
+                if self._progress is None:
+                    self.status = f"{self._installing.version} already installed. Press A to play."
+                else:
+                    self.status = f"{self._installing.version} download complete. Press A to play."
+                    self._progress = 1.0
+                from .install import VersionChoice
+                if not any(choice.instance == key for choice in self.catalog):
+                    self.catalog.append(VersionChoice(self._installing.version, "Instances", key))
+            self._installing = None
+            self.selected = self._selection
 
-    def adjust(self, app, delta):
-        if self.switch is None:
+    def on_action(self, action, app):
+        if self.busy:
             return
-        try:
-            self.switch(delta)
-        except Exception:
-            pass
-        self._thread = None
+        if action in ("up", "down", "left", "right"):
+            self._progress = None
+        super().on_action(action, app)
+
+    def context_action(self, app):
         self._refresh()
-        self.selected = 0
-        self.status = f"Version: {self.version_label}"
 
-    def _start_download(self, jobs):
+    def options_action(self, app):
+        self._start(app, verify=True)
+
+    def activate(self, app):
+        self._start(app)
+
+    def _start(self, app, *, verify=False):
+        choices = self.choices()
+        if self.busy or self._planning is not None:
+            return
+        if not choices or self.installer is None:
+            self._refresh()
+            return
+        choice = choices[self.selected]
+        if not verify and choice in self._ready:
+            app.launch_instance(*self._ready[choice])
+            return
         import threading
-        from .downloader import Downloader
-        cache_root = self.cache_root
-        pause = threading.Event()
-        pause.set()
-        self._pause = pause
+        self._selection = self.selected
+        self._installing = choice
+        self._progress = None
+        self.status = "Verifying files..." if verify else "Checking installation..."
+
+        def update(fraction):
+            self._progress = min(fraction, 0.99)
+            self.status = f"Downloading... {int(self._progress * 100)}%"
 
         def worker():
-            dl = Downloader(cache_root)
-            for job in jobs:
-                job.active = True
-                job.error = ""
-                items = job.items or []
-                total = sum(i.size or 0 for i in items) or len(items) or 1
-                done = 0
-                try:
-                    for item in items:
-                        while not pause.is_set():
-                            time.sleep(0.2)
-                        if dl.download_one(item):
-                            done += item.size or 1
-                            job.progress = min(1.0, done / total)
-                        else:
-                            done += item.size or 1
-                            job.progress = min(1.0, done / total)
-                except Exception as exc:
-                    job.error = f"{type(exc).__name__}"
-                job.active = False
-                if not items:
-                    job.progress = 1.0
+            try:
+                self._result = self.installer(choice, update, verify=verify)
+            except Exception as exc:
+                self._result = exc
 
         self._thread = threading.Thread(target=worker, daemon=True)
         self._thread.start()
-        self.status = "Downloading..."
+
+    def adjust(self, app, delta):
+        groups = [group for group in self.groups
+                  if any(choice.group == group for choice in self.catalog or [])]
+        if len(groups) > 1:
+            self.group = groups[(groups.index(self.group) + delta) % len(groups)]
+            self.selected = 0
+            self.status = ""
 
 
 class ModsScreen(ListScreen):
@@ -833,16 +842,91 @@ class ModsScreen(ListScreen):
 class JavaScreen(ListScreen):
     title = "Java Runtimes"
 
+    def __init__(self, paths=None):
+        super().__init__()
+        self.paths = paths
+        self.runtimes = []
+        self._thread = None
+        self._result = None
+        self._progress = None
+        self._refresh()
+
+    @property
+    def busy(self):
+        return self._thread is not None
+
+    def _refresh(self):
+        from .java_manager import (SUPPORTED_MAJORS, find_java,
+                                   find_java8_squashfs)
+        self.runtimes = []
+        if self.paths:
+            for major in SUPPORTED_MAJORS:
+                installed = find_java(major, [self.paths.runtimes, Path("/opt")])
+                if installed and not os.access(installed, os.X_OK):
+                    installed = None
+                if installed is None and major == 8:
+                    installed = find_java8_squashfs(self.paths.libs)
+                self.runtimes.append((major, installed))
+
     def rows(self):
-        return list(STUB_RUNTIMES)
+        return [f"Java {major}: {'available' if installed else 'missing'}"
+                for major, installed in self.runtimes] or ["Runtime paths unavailable"]
+
+    def progress(self):
+        return self._progress
 
     def hints(self):
-        return {"confirm": "Details", "back": "Back",
-                "tabL": "Prev tab", "tabR": "Next tab"}
+        hints = {"tabL": "Prev tab", "tabR": "Next tab"}
+        if self.runtimes and not self.busy:
+            hints["confirm"] = "Location" if self.runtimes[self.selected][1] else "Download"
+        return hints
+
+    def on_action(self, action, app):
+        if not self.busy:
+            if action in ("up", "down"):
+                self._progress = None
+                self.status = ""
+            super().on_action(action, app)
 
     def activate(self, app):
-        self.status = (f"{STUB_RUNTIMES[self.selected][:40]}... "
-                       "(version probe runs on device; see Diagnostics)")
+        if not self.runtimes or self.busy:
+            return
+        major, installed = self.runtimes[self.selected]
+        if installed:
+            self.status = str(installed)
+            return
+        import threading
+        from .java_manager import install_runtime
+
+        self.status = f"Finding Java {major} for ARM64..."
+        self._progress = None
+
+        def update(message, fraction):
+            self.status = message
+            self._progress = fraction
+
+        def worker():
+            try:
+                self._result = install_runtime(major, self.paths.runtimes, progress=update)
+            except Exception as exc:
+                self._result = exc
+
+        self._thread = threading.Thread(target=worker, daemon=True)
+        self._thread.start()
+
+    def tick(self):
+        if not self.busy or self._thread.is_alive():
+            return
+        self._thread = None
+        major, _ = self.runtimes[self.selected]
+        if isinstance(self._result, Exception):
+            self._progress = None
+            self.status = f"Java {major} install failed: {self._result}"
+            print(f"TrimCraft: {self.status}", file=sys.stderr)
+        else:
+            self._refresh()
+            self._progress = 1.0
+            self.status = f"Java {major} installed."
 
 
 class DeviceCodeScreen(ListScreen):
@@ -856,19 +940,38 @@ class DeviceCodeScreen(ListScreen):
         self.user_code = user_code
         self.verification_url = verification_url
         self.cancelled = False
+        self.pending_device = None
+        self.expires_at = None
+        self.result = None
+        self.on_result = None
+
+    def tick(self):
+        if self.pending_device is not None:
+            device, self.pending_device = self.pending_device, None
+            self.user_code = device.user_code
+            self.verification_url = device.verification_url
+            self.expires_at = time.monotonic() + device.expires_in
+        if self.result is not None and self.on_result:
+            result, self.result = self.result, None
+            self.on_result(result)
 
     def rows(self):
         return []
 
     def qr_lines(self):
-        return render_qr_lines(self.verification_url)
+        return render_qr_lines(self.verification_url) if self.user_code else []
 
     def big_text(self):
         return self.user_code
 
     def body_lines(self):
-        return [f"Open {self.verification_url} on your phone/PC and enter the code.",
-                "Waiting for sign-in... (B cancels; code is never stored/logged)"]
+        if not self.user_code:
+            return ["Requesting a Microsoft sign-in code..."]
+        remaining = max(0, int(self.expires_at - time.monotonic())) if self.expires_at else None
+        lines = [f"Open {self.verification_url} on your phone or PC and enter the code."]
+        if remaining is not None:
+            lines.append(f"Code expires in {remaining // 60}:{remaining % 60:02d}")
+        return lines
 
     def hints(self):
         return {"back": "Cancel sign-in"}
@@ -889,7 +992,7 @@ class VirtualKeyboardScreen(ListScreen):
     """
 
     title = "Virtual Keyboard"
-    ROWS = ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]
+    ROWS = ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM_"]
     SPECIAL = ["SPACE", "DEL", "SHIFT", "DONE", "CANCEL"]
 
     def __init__(self, on_submit=None, initial: str = "",
@@ -911,6 +1014,8 @@ class VirtualKeyboardScreen(ListScreen):
         for ri, row in enumerate(self._grid):
             cells = []
             for ci, ch in enumerate(row):
+                if ri < len(self.ROWS) and not self.shift:
+                    ch = ch.lower()
                 if ri == self.row and ci == self.col:
                     cells.append(f"[{ch}]")
                 else:
@@ -931,7 +1036,7 @@ class VirtualKeyboardScreen(ListScreen):
 
     def hints(self):
         return {"confirm": "Type key", "back": "Cancel",
-                "tabL": "Prev tab", "tabR": "Next tab"}
+                "context": "Delete", "options": "Shift"}
 
     def on_action(self, action, app):
         if action == "up":
@@ -948,7 +1053,10 @@ class VirtualKeyboardScreen(ListScreen):
             self._activate(app)
         elif action == "back":
             self._finish(app, None)
-        # tabL/tabR/context/options intentionally inert here
+        elif action == "context" and self.buffer:
+            self.buffer.pop()
+        elif action == "options":
+            self.shift = not self.shift
 
     def _activate(self, app):
         if self.row < len(self.ROWS):
@@ -977,117 +1085,135 @@ class VirtualKeyboardScreen(ListScreen):
 class AccountsScreen(ListScreen):
     title = "Accounts"
 
-    def __init__(self, account_labels=None, client_configured=None):
+    def __init__(self, account_labels=None, client_configured=None, store_dir=None):
         super().__init__()
-        self.accounts = list(account_labels or [])
-        if client_configured is None:
-            client_configured = bool(os.environ.get("TRIMCRAFT_MS_CLIENT_ID"))
-        self.client_configured = client_configured
-        self._arm_remove = False
+        from .auth import AccountStore
+        self.store = AccountStore(store_dir) if store_dir else None
+        self.accounts = self.store.list_accounts() if self.store else []
+        self.client_configured = (bool(os.environ.get("TRIMCRAFT_MS_CLIENT_ID"))
+                                  if client_configured is None else client_configured)
+        self.active = self.store.active_key() if self.store else None
+        if self.active is None and self.accounts:
+            self.active = self.accounts[0].profile_id
+        self._arm_remove = None
 
     def rows(self):
-        rows = list(self.accounts) + ["+ Add Microsoft account",
-                                     "+ Offline profile (virtual keyboard)"]
-        if not self.client_configured:
-            rows.append("(Microsoft app approval pending: set TRIMCRAFT_MS_CLIENT_ID)")
+        rows = [account.profile_name + (" (active)" if account.profile_id == self.active else "")
+                for account in self.accounts]
+        rows.extend(["+ Add Microsoft account",
+                     "Offline profile" + (" (active)" if self.active in (None, "offline") else "")])
         return rows
 
     def hints(self):
         return {"confirm": "Select", "options": "Remove account",
-                "back": "Back", "tabL": "Prev tab", "tabR": "Next tab"}
+                "context": "Edit offline name", "tabL": "Prev tab", "tabR": "Next tab"}
 
     def activate(self, app):
-        idx = self.selected
-        if self._arm_remove and idx < len(self.accounts):
-            removed = self.accounts.pop(idx)
-            self._arm_remove = False
-            self.status = f"Removed {removed}."
-            return
-        if idx == len(self.accounts):  # "+ Add Microsoft account"
-            if not self.client_configured:
-                self.status = ("Application approval pending: TRIMCRAFT_MS_CLIENT_ID "
-                               "is not set -- see launcher/auth.py docstring.")
-                return
-            self._start_ms_signin(app)
-            return
-        if idx == len(self.accounts) + 1:  # offline keyboard
-            app.push_screen(VirtualKeyboardScreen(
-                on_submit=self._offline_submitted,
-                prompt="Offline username (3-16 chars)"))
-            return
-        if idx < len(self.accounts):
-            self.status = (f"{self.accounts[idx]}: will be used on Play "
-                           "(token refresh handled by launcher).")
-            return
-        self.status = ("Set TRIMCRAFT_MS_CLIENT_ID in trimcraft.conf "
-                       "after Mojang app approval -- see docs/AUTHENTICATION.md.")
+        try:
+            if self.selected < len(self.accounts):
+                account = self.accounts[self.selected]
+                key = account.profile_id
+                if self._arm_remove == key:
+                    self.store.remove(key)
+                    self.accounts = self.store.list_accounts()
+                    if self.active == key:
+                        self.active = "offline"
+                    self.status = f"Removed {account.profile_name}."
+                else:
+                    self.store.select(key)
+                    self.active = key
+                    self.status = f"Using {account.profile_name} on Play."
+            elif self.selected == len(self.accounts):
+                self._start_ms_signin(app)
+            else:
+                if self.store:
+                    self.store.select("offline")
+                self.active = "offline"
+                self.status = "Using offline profile on Play."
+        except OSError:
+            self.status = "Could not update the account store."
+        finally:
+            self._arm_remove = None
+
+    def context_action(self, app):
+        app.push_screen(VirtualKeyboardScreen(
+            on_submit=self._offline_submitted, prompt="Offline username (3-16 chars)"))
 
     def _offline_submitted(self, app, text):
         if not text:
-            self.status = "Offline profile cancelled."
             return
-        name = "".join(c for c in text.strip() if c.isalnum() or c == "_")[:16]
+        name = "".join(c for c in text.strip() if c.isascii() and
+                       (c.isalnum() or c == "_"))[:16]
         if len(name) < 3:
             self.status = "Username too short (min 3 chars)."
             return
-        label = f"{name} (offline)"
-        if label not in self.accounts:
-            self.accounts.append(label)
-        cb = getattr(app, "on_offline_username", None)
-        if cb is not None:
-            cb(name)
-        self.status = f"Offline profile: {name} (used on Play)."
+        try:
+            if app.on_offline_username:
+                app.on_offline_username(name)
+            if self.store:
+                self.store.select("offline")
+            self.active = "offline"
+            self.status = f"Using offline profile {name} on Play."
+        except OSError:
+            self.status = "Could not save the offline profile."
 
     def _start_ms_signin(self, app):
-        """Threaded device-code flow: request code -> show code screen
-        -> poll (B cancels) -> XBL/XSTS/MC -> save account."""
         import threading
-        screen_holder = {}
+        from .auth import AuthClient, AuthError
+
+        if not self.client_configured:
+            self.status = "Microsoft app ID missing. Set TRIMCRAFT_MS_CLIENT_ID."
+            return
+        if self.store is None:
+            self.status = "Account storage is unavailable."
+            return
+
+        screen = DeviceCodeScreen(user_code="")
+        app.push_screen(screen)
+
+        def finish(result):
+            if screen.cancelled:
+                return
+            app.pop_screen()
+            if isinstance(result, AuthError):
+                self.status = str(result)
+                return
+            try:
+                self.store.save(result)
+                self.store.select(result.profile_id)
+                self.accounts = self.store.list_accounts()
+                self.active = result.profile_id
+                self.selected = next((idx for idx, account in enumerate(self.accounts)
+                                      if account.profile_id == self.active), 0)
+                self.status = f"Signed in as {result.profile_name}."
+            except OSError:
+                self.status = "Signed in, but the account could not be saved."
+
+        def on_poll(_attempt):
+            if screen.cancelled:
+                raise AuthError("Sign-in cancelled.")
 
         def worker():
-            screen = None
             try:
-                from .auth import AccountStore, AuthClient
                 client = AuthClient()
                 device = client.request_device_code()
-                screen = DeviceCodeScreen(device.user_code,
-                                          device.verification_url)
-                screen_holder["screen"] = screen
-                app.push_screen(screen)
+                on_poll(0)
+                screen.pending_device = device
+                screen.result = client.login_with_device_code(device, on_poll=on_poll)
+            except AuthError as exc:
+                screen.result = exc
+            except OSError:
+                screen.result = AuthError("Could not reach Microsoft. Check Wi-Fi and the device clock.")
+            except (ValueError, KeyError, TypeError):
+                screen.result = AuthError("Unexpected response from the sign-in service.")
 
-                def on_poll(_attempt):
-                    if screen.cancelled:
-                        raise RuntimeError("cancelled")
-
-                account = client.login_with_device_code(device,
-                                                        on_poll=on_poll)
-                store_dir = getattr(app, "account_store_dir", None)
-                if store_dir:
-                    AccountStore(store_dir).save(account)
-                label = account.profile_name or "Microsoft account"
-                if label not in self.accounts:
-                    self.accounts.append(label)
-                app.status = f"Signed in as {label}."
-            except Exception as exc:
-                msg = str(exc)
-                if "cancel" in msg.lower():
-                    app.status = "Sign-in cancelled."
-                else:
-                    app.status = f"Sign-in failed: {msg[:90]}"
-            finally:
-                scr = screen_holder.get("screen")
-                if scr is not None and scr in app.stack:
-                    app.stack.remove(scr)
-
-        self.status = "Contacting Microsoft sign-in..."
+        screen.on_result = finish
         threading.Thread(target=worker, daemon=True).start()
 
     def options_action(self, app):
-        if self.accounts and self.selected < len(self.accounts):
-            self._arm_remove = True
-            self.status = "Press A again to confirm removal (Y armed)."
-        else:
-            self.status = "Accounts: nothing to remove."
+        if self.selected < len(self.accounts):
+            self._arm_remove = self.accounts[self.selected].profile_id
+            self.status = "Press A to remove this saved account."
 
 
 class SettingsScreen(ListScreen):
@@ -1208,9 +1334,10 @@ class TrimCraftApp:
                  mods=None, account_labels=None, exec_fn=None,
                  run_diagnostics=None, launch_cmd_factory=None,
                  account_store_dir=None, on_offline_username=None,
-                 downloads_provider=None, downloads_switch=None,
-                 on_fps_toggle=None):
+                 downloads_provider=None, downloads_installer=None,
+                 on_fps_toggle=None, runtime_paths=None):
         self.renderer = renderer
+        self.runtime_paths = runtime_paths
         self.mapper = mapper or ControllerMapper.from_file()
         self.exec_fn = exec_fn
         self.account_store_dir = account_store_dir
@@ -1225,9 +1352,9 @@ class TrimCraftApp:
         instances = instances if instances is not None else STUB_INSTANCES
         self.screens: list[ListScreen] = [
             HomeScreen(instances), InstancesScreen(instances),
-            DownloadsScreen(downloads_provider, downloads_switch),
-            ModsScreen(mods or STUB_MODS), JavaScreen(),
-            AccountsScreen(account_labels), SettingsScreen(),
+            DownloadsScreen(downloads_provider, downloads_installer, instances),
+            ModsScreen(mods or STUB_MODS), JavaScreen(runtime_paths),
+            AccountsScreen(account_labels, store_dir=account_store_dir), SettingsScreen(),
             DiagnosticsScreen(run_diagnostics),
         ]
         self.tab_index = 0
@@ -1254,7 +1381,10 @@ class TrimCraftApp:
 
     def request_quit(self) -> None:
         if self.stack:
-            self.pop_screen()
+            if isinstance(self.current, DeviceCodeScreen):
+                self.current.back_action(self)
+            else:
+                self.pop_screen()
         else:
             self.quit_requested = True
 
@@ -1264,9 +1394,16 @@ class TrimCraftApp:
         Sets TRIMCRAFT_RETURN_TO_UI so launcher.run re-execs this UI
         after the game exits (select instance -> play -> close game ->
         back in menu -> B/Exit closes TrimCraft to the frontend)."""
+        if any(screen.busy for screen in self.screens
+               if isinstance(screen, (DownloadsScreen, JavaScreen))):
+            self.current.status = "Finish the active download before starting Minecraft."
+            return
         cmd = self.launch_cmd_factory(key, label)
         self.status = f"Launching {label} (UI exits first)..."
         env = dict(os.environ)
+        if self.runtime_paths is not None:
+            env["TRIMCRAFT_HOME"] = str(self.runtime_paths.home)
+            env["TRIMCRAFT_CACHE"] = str(self.runtime_paths.cache)
         env["TRIMCRAFT_RETURN_TO_UI"] = "1"
         handoff_to_launch(cmd, self.renderer, exec_fn=self.exec_fn, env=env)
         # Only reached if exec_fn returns (test injection / forked fallback).
@@ -1290,6 +1427,8 @@ class TrimCraftApp:
             self.current.status = self.status
 
     def handle_event(self, event: InputEvent) -> None:
+        if os.environ.get("TRIMCRAFT_INPUT_DEBUG") == "1":
+            print(f"TrimCraft input: {event.source} {event.kind} {event.action}", flush=True)
         if event.kind == "release":
             return
         self.handle_action(event.action)
@@ -1301,7 +1440,6 @@ class TrimCraftApp:
         if self.unicode_glyphs:
             frame.footer = frame.footer.replace("[A]", "Ⓐ").replace("[B]", "Ⓑ") \
                 .replace("[X]", "Ⓧ").replace("[Y]", "Ⓨ")
-        self.visited.append(self.current.title)
         return frame
 
     def draw_once(self):
@@ -1310,160 +1448,190 @@ class TrimCraftApp:
         return frame
 
     def tick(self) -> None:
+        if self.current is not self.screens[2]:
+            self.screens[2].tick()
         self.current.tick()
 
     def run_pygame_loop(self, fps: int = 30) -> int:
-        """Device loop (requires pygame renderer). Polls events + stick."""
+        """Poll keyboard and one controller path while the UI is open."""
         import pygame
+        from .controller import pygame_event_to_action
+
         clock = pygame.time.Clock()
         mapper = self.mapper
-        while not self.quit_requested:
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT:
-                    self.quit_requested = True
-                    break
-                ev = None
-                try:
-                    from .controller import pygame_event_to_action
-                except ImportError:
-                    from controller import pygame_event_to_action  # type: ignore
-                ev = pygame_event_to_action(event, mapper)
-                if ev:
-                    self.handle_event(ev)
-            # left-stick poll with repeat delay
-            try:
-                joy = pygame.joystick.Joystick(0)
-                if joy.get_connected():
-                    ax = joy.get_axis(0) if joy.get_numaxes() > 0 else 0.0
-                    ay = joy.get_axis(1) if joy.get_numaxes() > 1 else 0.0
-                    for ev in mapper.poll_stick(ax, ay, pygame.time.get_ticks()):
-                        self.handle_event(ev)
-            except Exception:
-                pass
-            self.tick()
-            if not self.quit_requested:
-                self.draw_once()
-            clock.tick(fps)
-        self.renderer.close()
+        pad = TrimuiInput.open(mapper)
+        mux = InputMux()
+        joy = None
+        previous = None
+        try:
+            while not self.quit_requested:
+                if joy is None or not joy.get_init():
+                    if pygame.joystick.get_count():
+                        joy = pygame.joystick.Joystick(0)
+                now = pygame.time.get_ticks()
+                pending_buttons = []
+                for event in pygame.event.get():
+                    if event.type == pygame.QUIT:
+                        self.request_quit()
+                    elif event.type in (pygame.KEYDOWN, pygame.JOYBUTTONDOWN):
+                        action = pygame_event_to_action(event, mapper)
+                        if action and event.type == pygame.KEYDOWN:
+                            self.handle_event(action)
+                        elif action:
+                            pending_buttons.append(action)
+                    elif event.type == pygame.JOYDEVICEREMOVED:
+                        joy = None
+
+                if pad is not None:
+                    try:
+                        for event in mux.events(pad.poll(now), now, "evdev"):
+                            self.handle_event(event)
+                    except OSError:
+                        pad.close()
+                        pad = None
+                for event in mux.events(pending_buttons, now, "sdl"):
+                    self.handle_event(event)
+                if joy is not None:
+                    axes = mapper.mapping["stick"]["axes"]
+                    ix, iy = int(axes["x"]), int(axes["y"])
+                    ax = joy.get_axis(ix) if ix < joy.get_numaxes() else 0.0
+                    ay = joy.get_axis(iy) if iy < joy.get_numaxes() else 0.0
+                    if "trimui" in joy.get_name().lower():
+                        ay = -ay
+                    hx, hy = joy.get_hat(0) if joy.get_numhats() else (0, 0)
+                    events = mapper.poll_stick(ax, ay, now, mapper.hat_direction(hx, -hy))
+                    for event in mux.events(events, now, "sdl"):
+                        self.handle_event(event)
+                self.tick()
+                if not self.quit_requested:
+                    frame = self.current_frame()
+                    if frame != previous:
+                        self.renderer.draw(frame)
+                        previous = frame
+                clock.tick(fps)
+        finally:
+            if pad is not None:
+                pad.close()
+            self.renderer.close()
         return 0
 
     def run_sdl_loop(self, fps: int = 30) -> int:
-        """Device loop for Sdl2Renderer (ctypes): keyboard events via
-        SDL_PollEvent, gamepad via SDL_GameController polling + edge
-        detection, left stick via ControllerMapper.poll_stick."""
-        import ctypes
-        import struct as _struct
-        from .controller import InputEvent as _IE
-        renderer = self.renderer
-        sdl = renderer.sdl
+        """Read the built-in pad through evdev, with SDL and keyboard fallback."""
+        import struct
+
+        sdl = self.renderer.sdl
+        mapper = self.mapper
         sdl.SDL_PollEvent.argtypes = [ctypes.c_void_p]
         sdl.SDL_PollEvent.restype = ctypes.c_int
         sdl.SDL_GetTicks.restype = ctypes.c_uint32
         sdl.SDL_Delay.argtypes = [ctypes.c_uint32]
-        sdl.SDL_GameControllerGetButton.argtypes = [ctypes.c_void_p,
-                                                    ctypes.c_int]
+        sdl.SDL_GameControllerGetButton.argtypes = [ctypes.c_void_p, ctypes.c_int]
         sdl.SDL_GameControllerGetButton.restype = ctypes.c_uint8
-        sdl.SDL_GameControllerGetAxis.argtypes = [ctypes.c_void_p,
-                                                  ctypes.c_int]
+        sdl.SDL_GameControllerGetAxis.argtypes = [ctypes.c_void_p, ctypes.c_int]
         sdl.SDL_GameControllerGetAxis.restype = ctypes.c_int16
-        # scancode -> key name (SDL_SCANCODE_* values)
-        scan_names = {40: "return", 88: "kp_enter", 44: "space",
-                      41: "escape", 42: "backspace", 27: "x", 28: "y",
-                      43: "tab", 20: "q", 8: "e", 82: "up", 26: "w",
-                      81: "down", 22: "s", 80: "left", 4: "a",
-                      79: "right", 7: "d", 62: "f4"}
-        kb_by_name = {}
-        for action, names in self.mapper.mapping.get("keyboard", {}).items():
-            for n in names:
-                kb_by_name[n] = action
-        pad_by_idx = {}
-        for action, idx in self.mapper.mapping.get(
-                "gamepad_buttons", {}).items():
-            pad_by_idx[int(idx)] = action
-        prev_pad = {}
-        # evdev fallback (device-verified codes; SDL has no mapping for
-        # the TrimUI controller). Opens the TRIMUI event node by name.
-        evdev_fd = None
-        ev_axis = [0.0, 0.0]
-        try:
-            import re as _re
-            _devs = open("/proc/bus/input/devices").read()
-            _m = _re.search(r'Name="TRIMUI[^"]*"[^H]*Handlers=[^\n]*event(\d+)',
-                            _devs, _re.S)
-            _path = f"/dev/input/event{_m.group(1)}" if _m else "/dev/input/event3"
-            evdev_fd = os.open(_path, os.O_RDONLY | os.O_NONBLOCK)
-        except Exception:
-            evdev_fd = None
-        ev_keys = {304: "confirm", 305: "back", 308: "context",
-                   307: "options", 310: "tabL", 311: "tabR",
-                   312: "tabL", 313: "tabR", 314: "back", 315: "options",
-                   316: "quit", 158: "quit"}
+        sdl.SDL_GameControllerGetAttached.argtypes = [ctypes.c_void_p]
+        sdl.SDL_GameControllerGetAttached.restype = ctypes.c_int
+        sdl.SDL_GetScancodeName.argtypes = [ctypes.c_int]
+        sdl.SDL_GetScancodeName.restype = ctypes.c_char_p
+        scancode_aliases = {"keypad enter": "kp_enter", "enter": "return"}
+        pad = TrimuiInput.open(mapper)
+        mux = InputMux()
+        for name, result in (("Attached", ctypes.c_int), ("NumAxes", ctypes.c_int),
+                             ("NumHats", ctypes.c_int)):
+            function = getattr(sdl, "SDL_JoystickGet" + name if name == "Attached"
+                               else "SDL_Joystick" + name)
+            function.argtypes = [ctypes.c_void_p]
+            function.restype = result
+        for name, result in (("Axis", ctypes.c_int16), ("Hat", ctypes.c_uint8),
+                             ("Button", ctypes.c_uint8)):
+            function = getattr(sdl, "SDL_JoystickGet" + name)
+            function.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            function.restype = result
+        sdl.SDL_JoystickName.argtypes = [ctypes.c_void_p]
+        sdl.SDL_JoystickName.restype = ctypes.c_char_p
+        previous_pad = set()
+        previous_frame = None
         evbuf = ctypes.create_string_buffer(56)
         frame_ms = max(1, 1000 // max(1, fps))
-        while not self.quit_requested:
-            # drain SDL events (keyboard fallback + quit)
-            got = True
-            while got:
-                got = sdl.SDL_PollEvent(ctypes.byref(evbuf))
-                if not got:
-                    break
-                etype = _struct.unpack_from("<I", evbuf.raw, 0)[0]
-                if etype == 256:  # SDL_QUIT
-                    self.request_quit()
-                elif etype == 768:  # SDL_KEYDOWN: scancode at offset 16
-                    scan = _struct.unpack_from("<i", evbuf.raw, 16)[0]
-                    name = scan_names.get(scan)
-                    action = kb_by_name.get(name) if name else None
-                    if action:
-                        self.handle_event(_IE(action, "keyboard"))
-            ctrl = getattr(renderer, "controller", None)
-            if ctrl:
-                for idx, action in pad_by_idx.items():
-                    pressed = bool(sdl.SDL_GameControllerGetButton(ctrl, idx))
-                    if pressed and not prev_pad.get(idx):
-                        self.handle_event(_IE(action, "gamepad"))
-                    prev_pad[idx] = pressed
-                stick_cfg = self.mapper.mapping.get("stick", {})
-                axes = stick_cfg.get("axes", {"x": 0, "y": 1})
-                ax = sdl.SDL_GameControllerGetAxis(
-                    ctrl, int(axes.get("x", 0))) / 32767.0
-                ay = sdl.SDL_GameControllerGetAxis(
-                    ctrl, int(axes.get("y", 1))) / 32767.0
-                for ev in self.mapper.poll_stick(ax, ay, sdl.SDL_GetTicks()):
-                    self.handle_event(ev)
-            if evdev_fd is not None:
-                try:
-                    import select as _sel
-                    if _sel.select([evdev_fd], [], [], 0)[0]:
-                        data = os.read(evdev_fd, 24 * 32)
-                        for off in range(0, len(data) - 23, 24):
-                            _t, _c, _v = _struct.unpack_from(
-                                "<HHi", data, off + 16)
-                            if _t == 1 and _v == 1 and _c in ev_keys:
-                                self.handle_event(
-                                    _IE(ev_keys[_c], "evdev"))
-                            elif _t == 3 and _c == 16 and _v != 0:
-                                self.handle_event(_IE(
-                                    "right" if _v > 0 else "left", "evdev"))
-                            elif _t == 3 and _c == 17 and _v != 0:
-                                # hat axis is NOT inverted (only LEFTY stick is)
-                                self.handle_event(_IE(
-                                    "down" if _v > 0 else "up", "evdev"))
-                            elif _t == 3 and _c == 0:
-                                ev_axis[0] = _v / 32767.0
-                            elif _t == 3 and _c == 1:
-                                ev_axis[1] = _v / 32767.0
-                except Exception:
-                    pass
-                if not ctrl:
-                    for ev in self.mapper.poll_stick(
-                            ev_axis[0], ev_axis[1], sdl.SDL_GetTicks()):
-                        self.handle_event(ev)
-            self.tick()
-            if not self.quit_requested:
-                self.draw_once()
-            sdl.SDL_Delay(max(1, frame_ms - 2))
-        self.renderer.close()
+
+        try:
+            while not self.quit_requested:
+                while sdl.SDL_PollEvent(ctypes.byref(evbuf)):
+                    event_type = struct.unpack_from("=I", evbuf)[0]
+                    if event_type == 256:  # SDL_QUIT
+                        self.request_quit()
+                    elif event_type == 768:  # SDL_KEYDOWN
+                        repeat = evbuf[13] != b"\0"
+                        scan = struct.unpack_from("=i", evbuf, 16)[0]
+                        name = (sdl.SDL_GetScancodeName(scan) or b"").decode(
+                            "utf-8", "replace").lower()
+                        action = mapper.action_for_key(scancode_aliases.get(name, name))
+                        if action and (not repeat or action in DIRECTIONS):
+                            self.handle_event(InputEvent(action, "keyboard"))
+                    elif event_type == 0x200 and evbuf[12] in (b"\x03", b"\x09"):
+                        previous_frame = None  # window exposed/restored
+
+                now = sdl.SDL_GetTicks()
+                if pad is not None:
+                    try:
+                        for event in mux.events(pad.poll(now), now, "evdev"):
+                            self.handle_event(event)
+                    except OSError:
+                        pad.close()
+                        pad = None
+                ctrl = self.renderer.controller
+                raw = self.renderer.joystick
+                if ctrl and not sdl.SDL_GameControllerGetAttached(ctrl):
+                    sdl.SDL_GameControllerClose(ctrl)
+                    self.renderer.controller = ctrl = None
+                    previous_pad.clear()
+                if raw and not sdl.SDL_JoystickGetAttached(raw):
+                    sdl.SDL_JoystickClose(raw)
+                    self.renderer.joystick = raw = None
+                    previous_pad.clear()
+                if ctrl is None and raw is None:
+                    mapper.poll_stick(0, 0, now)
+                    ctrl = self.renderer.open_controller()
+                    raw = self.renderer.joystick
+                if ctrl or raw:
+                    axes = mapper.mapping["stick"]["axes"]
+                    ix, iy = int(axes["x"]), int(axes["y"])
+                    if ctrl:
+                        buttons = mapper.mapping["gamepad_buttons"]
+                        pressed = {action for action, idx in buttons.items()
+                                   if sdl.SDL_GameControllerGetButton(ctrl, int(idx))}
+                        ax = sdl.SDL_GameControllerGetAxis(ctrl, ix) / 32767
+                        ay = sdl.SDL_GameControllerGetAxis(ctrl, iy) / 32767
+                        dpad = next((action for action in DIRECTIONS if action in pressed), None)
+                    else:
+                        buttons = mapper.mapping["joystick_buttons"]
+                        pressed = {action for action, idx in buttons.items()
+                                   if sdl.SDL_JoystickGetButton(raw, int(idx))}
+                        count = sdl.SDL_JoystickNumAxes(raw)
+                        ax = sdl.SDL_JoystickGetAxis(raw, ix) / 32767 if ix < count else 0
+                        ay = sdl.SDL_JoystickGetAxis(raw, iy) / 32767 if iy < count else 0
+                        if b"trimui" in (sdl.SDL_JoystickName(raw) or b"").lower():
+                            ay = -ay
+                        hat = sdl.SDL_JoystickGetHat(raw, 0) if sdl.SDL_JoystickNumHats(raw) else 0
+                        dpad = next((action for action in DIRECTIONS
+                                     if action in pressed or hat & mapper.mapping["hat"][action]), None)
+                    events = [InputEvent(action, "gamepad") for action in buttons
+                              if action in pressed - previous_pad and action not in DIRECTIONS]
+                    previous_pad = pressed
+                    events.extend(mapper.poll_stick(ax, ay, now, dpad))
+                    for event in mux.events(events, now, "sdl"):
+                        self.handle_event(event)
+                self.tick()
+                if not self.quit_requested:
+                    frame = self.current_frame()
+                    if frame != previous_frame:
+                        self.renderer.draw(frame)
+                        previous_frame = frame
+                sdl.SDL_Delay(frame_ms)
+        finally:
+            if pad is not None:
+                pad.close()
+            self.renderer.close()
         return 0
 
 
@@ -1487,20 +1655,29 @@ def headless_selftest() -> int:
         order.append("exec")
         raise AppLeft()
 
+    from .install import VersionChoice
+
+    def fake_install(choice, update, *, verify=False):
+        update(1.0)
+        return "test", choice.version
+
     diag_calls = []
     renderer = RecordingRenderer()
     app = TrimCraftApp(renderer, exec_fn=fake_exec,
                        run_diagnostics=lambda: diag_calls.append(1) or "diagnostics.txt",
-                       downloads_provider=lambda: (
-                           "test: 0.0.0",
-                           [DownloadJob("testfile", 0.0, items=[])],
-                           "."))
+                       downloads_provider=lambda: ([VersionChoice("0.0.0", "Releases")], ""),
+                       downloads_installer=fake_install)
     mapper = app.mapper
 
     def act(action: str) -> None:
         app.handle_event(InputEvent(action, "synthetic"))
         app.tick()
         app.draw_once()
+        if isinstance(app.current, DownloadsScreen) and app.current._planning:
+            app.current._planning.join(timeout=5)
+        if isinstance(app.current, DownloadsScreen) and app.current._thread:
+            app.current._thread.join(timeout=5)
+        app.tick()
         assert renderer.last_frame.strip(), f"empty frame after {action}"
         app.visited.append(app.current.title)
 
@@ -1516,7 +1693,11 @@ def headless_selftest() -> int:
         act("tabR")
         scr = app.current
         act("down"); act("up")
-        act("context"); act("options")
+        act("context")
+        if isinstance(app.current, VirtualKeyboardScreen):
+            act("back")
+        if not isinstance(scr, DownloadsScreen):
+            act("options")
         act("left"); act("right")
         try:
             act("confirm")  # per-screen primary action (downloads pause, mods toggle,
@@ -1564,7 +1745,7 @@ def headless_selftest() -> int:
     assert not missing, f"screens never visited: {missing}"
     assert diag_calls, "diagnostics hook never fired"
     downloads = app.screens[2]
-    assert any(j.progress > 0 for j in downloads.jobs), "downloads never progressed"
+    assert downloads.progress() == 1, "download never completed"
 
     # Play handoff from Home: renderer must close BEFORE exec.
     act("tabL")  # wrap back toward Home (whatever tab we're on, loop to 0)
@@ -1594,6 +1775,7 @@ def main(argv=None) -> int:
     if args.headless_selftest:
         return headless_selftest()
 
+    os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
     renderer, note = create_renderer(prefer_pygame=not args.headless,
                                      fullscreen=args.fullscreen)
     if note:
@@ -1602,12 +1784,16 @@ def main(argv=None) -> int:
     launch_factory = None
     account_store_dir = None
     on_offline_username = None
+    on_fps_toggle = None
+    _paths = None
     if not isinstance(renderer, HeadlessTextRenderer):
+        instances = []
+        instance_status = ""
         # Device path: real instances + Play execs launcher.run, which
         # performs bootstrap mounts, swap, gptokeyb2 and the JVM launch.
         try:
             from .bootstrap import TrimCraftPaths, parse_config_file
-            from .instances import list_instances, load_instance
+            from .instances import create_instance, list_instances, load_instance
             _paths = TrimCraftPaths.resolve()
             # Client ID may live in trimcraft.conf (0600 file on device).
             _cfg = parse_config_file(_paths.home / "trimcraft.conf")
@@ -1618,13 +1804,10 @@ def main(argv=None) -> int:
             account_store_dir = str(_paths.home / "accounts")
 
             def on_offline_username(name, _home=_paths.home):
-                try:
-                    d = Path(_home) / "accounts"
-                    d.mkdir(parents=True, exist_ok=True)
-                    (d / "offline_username.txt").write_text(
-                        name + "\n", encoding="utf-8")
-                except Exception:
-                    pass
+                d = Path(_home) / "accounts"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "offline_username.txt").write_text(
+                    name + "\n", encoding="utf-8")
 
             def on_fps_toggle(enabled, _home=_paths.home):
                 try:
@@ -1636,8 +1819,16 @@ def main(argv=None) -> int:
                 except Exception:
                     pass
 
+            _names = list_instances(_paths.home)
+            if not _names and not _paths.instances.exists():
+                create_instance(_paths.home, "mc112", "1.12.2",
+                                jvm_profile="maxfps", width=640, height=480)
+                create_instance(_paths.home, "mc2641", "26.4.1",
+                                jvm_profile="trimui", width=640, height=360)
+                _names = list_instances(_paths.home)
+                instance_status = "Open Downloads to install an instance."
             _labels = []
-            for _n in list_instances(_paths.home):
+            for _n in _names:
                 try:
                     _inst = load_instance(_paths.home, _n)
                     _lab = f"{_inst.mc_version}"
@@ -1648,68 +1839,17 @@ def main(argv=None) -> int:
                     _labels.append((_n, _n))
             if _labels:
                 instances = _labels
-        except Exception:
-            instances = None
-        # Downloads page provider (real cache plan per instance).
+        except (OSError, ValueError) as exc:
+            print(f"TrimCraft: could not read instances: {exc}", file=sys.stderr)
+            instance_status = "Could not read the TrimCraft installation. Check device storage."
+        from .install import install_choice, load_catalog
+
         def _dl_provider():
-            from .bootstrap import TrimCraftPaths as _TCP
-            from .downloader import plan_downloads, asset_objects
-            from .instances import list_instances as _li, \
-                load_instance as _load_inst
-            from .models import PlatformInfo, resolve_version_cached
-            _p = _TCP.resolve()
-            _names = _li(_p.home)
-            if not _names:
-                return ("No instances", [], str(_p.cache))
-            _state = _dl_provider.state
-            _inst = _load_inst(_p.home, _names[_state["idx"] % len(_names)])
-            _plat = PlatformInfo.host().override(arch="arm64",
-                                                 os_name="linux")
-            try:
-                _ver = resolve_version_cached(_p.cache, _inst.mc_version)
-            except Exception:
-                from .models import resolve_version as _rv
-                _ver = _rv(_inst.mc_version)
-            _items = plan_downloads(_ver, _p.cache, _plat)
-            _jobs = []
-            _groups = {}
-            for _it in _items:
-                _groups.setdefault(_it.kind, []).append(_it)
-            _labels = {"client": "Client jar", "library": "Libraries",
-                       "native": "Natives", "asset": "Assets",
-                       "asset-index": "Asset index"}
-            for _kind in ("client", "library", "native", "asset-index",
-                          "asset"):
-                if _kind in _groups:
-                    _g = _groups[_kind]
-                    _jobs.append(DownloadJob(
-                        f"{_labels.get(_kind, _kind)} ({len(_g)})",
-                        0.0, items=list(_g)))
-            # assets need the index JSON (cached if present)
-            try:
-                _idx_path = _p.cache / "assets" / "indexes" / \
-                    f"{_ver.asset_index_id}.json"
-                if _idx_path.is_file():
-                    import json as _json
-                    _ai = asset_objects(_p.cache,
-                                        _json.loads(_idx_path.read_text()))
-                    if _ai and not any(j.label.startswith("Assets")
-                                       for j in _jobs):
-                        _jobs.append(DownloadJob(
-                            f"Assets ({len(_ai)})", 0.0, items=list(_ai)))
-            except Exception:
-                pass
-            return (f"{_inst.name}: {_inst.mc_version} "
-                    f"({len(_items)} files)", _jobs, str(_p.cache))
+            return load_catalog(_paths)
 
-        _dl_provider.state = {"idx": 0}
+        def _dl_install(choice, progress, *, verify=False):
+            return install_choice(_paths, choice, progress, verify=verify)
 
-        def _dl_switch(delta):
-            from .bootstrap import TrimCraftPaths as _TCP2
-            from .instances import list_instances as _li2
-            _n = len(_li2(_TCP2.resolve().home)) or 1
-            _dl_provider.state["idx"] = \
-                (_dl_provider.state["idx"] + delta) % _n
         def launch_factory(key, label):  # noqa: F811
             return [sys.executable, "-m", "launcher.run",
                     "--instance", key]
@@ -1717,8 +1857,12 @@ def main(argv=None) -> int:
                        launch_cmd_factory=launch_factory,
                        account_store_dir=account_store_dir,
                        on_offline_username=on_offline_username,
+                       on_fps_toggle=on_fps_toggle, runtime_paths=_paths,
                        downloads_provider=locals().get("_dl_provider"),
-                       downloads_switch=locals().get("_dl_switch"))
+                       downloads_installer=locals().get("_dl_install"))
+    launch_status = os.environ.pop("TRIMCRAFT_LAUNCH_STATUS", "")
+    if launch_status or locals().get("instance_status"):
+        app.screens[0].status = launch_status or instance_status
     if isinstance(renderer, HeadlessTextRenderer):
         # No display: print one frame per scripted step is pointless; show the
         # Home frame once and instruct how to run the selftest. (Interactive
